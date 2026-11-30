@@ -1,0 +1,68 @@
+[
+  {
+    "name": "decimal add and subtract",
+    "expr": { "op": "sub", "args": [{ "op": "add", "args": [{ "op": "lit", "value": "1.50" }, { "op": "lit", "value": "2.25" }] }, { "op": "ref", "field": "tare" }] },
+    "ctx": { "fields": { "tare": "0.75" } },
+    "result": "3"
+  },
+  {
+    "name": "multiply and divide",
+    "expr": { "op": "div", "args": [{ "op": "mul", "args": [{ "op": "lit", "value": "10" }, { "op": "lit", "value": "3" }] }, { "op": "lit", "value": "4" }] },
+    "ctx": { "fields": {} },
+    "result": "7.5"
+  },
+  {
+    "name": "round half up",
+    "expr": { "op": "round", "args": [{ "op": "lit", "value": "2.5" }, { "op": "lit", "value": "0" }] },
+    "ctx": { "fields": {} },
+    "result": "3"
+  },
+  {
+    "name": "comparisons",
+    "expr": { "op": "and", "args": [{ "op": "le", "args": [{ "op": "ref", "field": "weight" }, { "op": "lit", "value": "10.0" }] }, { "op": "gt", "args": [{ "op": "ref", "field": "weight" }, { "op": "lit", "value": "1" }] }] },
+    "ctx": { "fields": { "weight": "10.00" } },
+    "result": true
+  },
+  {
+    "name": "not or",
+    "expr": { "op": "not", "args": [{ "op": "or", "args": [{ "op": "eq", "args": [{ "op": "ref", "field": "grade" }, { "op": "lit", "value": "A" }] }, { "op": "lit", "value": false }] }] },
+    "ctx": { "fields": { "grade": "B" } },
+    "result": true
+  },
+  {
+    "name": "if",
+    "expr": { "op": "if", "args": [{ "op": "lt", "args": [{ "op": "ref", "field": "n" }, { "op": "lit", "value": "0" }] }, { "op": "lit", "value": "neg" }, { "op": "lit", "value": "ok" }] },
+    "ctx": { "fields": { "n": "2" } },
+    "result": "ok"
+  },
+  {
+    "name": "in list",
+    "expr": { "op": "in", "args": [{ "op": "ref", "field": "grade" }, { "op": "list", "args": [{ "op": "lit", "value": "A" }, { "op": "lit", "value": "B" }] }] },
+    "ctx": { "fields": { "grade": "B" } },
+    "result": true
+  },
+  {
+    "name": "min max",
+    "expr": { "op": "max", "args": [{ "op": "min", "args": [{ "op": "lit", "value": "5" }, { "op": "lit", "value": "2" }] }, { "op": "lit", "value": "3" }] },
+    "ctx": { "fields": {} },
+    "result": "3"
+  },
+  {
+    "name": "date difference",
+    "expr": { "op": "dateDiffDays", "args": [{ "op": "lit", "value": "2026-01-01T00:00:00.000Z" }, { "op": "lit", "value": "2026-01-03T00:00:00.000Z" }] },
+    "ctx": { "fields": {} },
+    "result": "2"
+  },
+  {
+    "name": "choice lookup",
+    "expr": { "op": "choice", "field": "grade", "args": [{ "op": "ref", "field": "grade" }] },
+    "ctx": { "fields": { "grade": "A" }, "choices": { "grade": { "A": "1", "B": "2" } } },
+    "result": "1"
+  },
+  {
+    "name": "division by zero",
+    "expr": { "op": "div", "args": [{ "op": "lit", "value": "1" }, { "op": "lit", "value": "0" }] },
+    "ctx": { "fields": {} },
+    "error": "DIV_ZERO"
+  }
+]

@@ -1,0 +1,15 @@
+node_modules
+dist
+.turbo
+.postgres-data
+.data
+.tmp
+coverage
+playwright-report
+test-results
+.env
+*.tsbuildinfo
+mobile/.gradle
+mobile/**/build
+mobile/local.properties
+.DS_Store

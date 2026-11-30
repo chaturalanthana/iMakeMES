@@ -1,0 +1,16 @@
+---
+description: Every labeled UI button must include an icon beside its text
+alwaysApply: true
+---
+
+# Buttons always include icons
+
+When building or editing UI in this project:
+
+- Every **labeled button** must show an **icon + text** together (never text-only action buttons).
+- Prefer the shared icons in `apps/web/src/ui-icons.tsx` (`PlusIcon`, `TrashIcon`, `SearchIcon`, `ResetIcon`, `SaveIcon`, `CancelIcon`, `PencilIcon`). Add new icons there when needed.
+- Use the existing `@imake/ui` `Button` layout (`inline-flex` + `gap`) so the icon sits before the label.
+- **Datatable / sheet row actions** (remove, edit, open) must be **icon-only** — compact square control, simple icon, with `aria-label` + `title`. Do not put “Remove” text in table rows.
+- Other icon-only controls are allowed only for compact page actions with a clear `aria-label` (and usually `title`).
+- Modal footers (Save, Cancel, Delete) and primary list actions (Add row, New …, Search, Reset) still use **icon + text**.
+- Do not introduce new text-only `<Button>` or button-looking controls without an icon.

@@ -1,0 +1,10 @@
+{
+  "name": "@imake/design-tokens",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node generate.mjs",
+    "build": "node generate.mjs"
+  }
+}

@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: imake
+      POSTGRES_PASSWORD: imake
+      POSTGRES_DB: imake
+    ports:
+      - '54339:5432'
+    volumes:
+      - imake-pg:/var/lib/postgresql/data
+volumes:
+  imake-pg:

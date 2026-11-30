@@ -1,0 +1,17 @@
+---
+description: Compact list hero — one action row only (search + page actions)
+alwaysApply: true
+---
+
+# List page hero layout
+
+Use `ListPageHero` from `apps/web/src/pages/list-page-hero.tsx` for list/registry/datatable screens.
+
+Structure (top → bottom):
+
+1. **Title only** — no create button on the title row.
+2. **Status tabs** (optional).
+3. **Single action row** — `FilterBar` (Search / Apply / Reset) on the left; page actions on the right (`New` → green +, plus DataTable **Columns** icon). Do not put create/columns on a separate line from the filter bar.
+4. **Data table / list body**.
+
+Do not split action buttons across the title row and a second toolbar row.

@@ -1,0 +1,30 @@
+{
+  "name": "imake-mes",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node init.js && turbo run dev --parallel",
+    "build": "node init.js && turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "db:up": "pnpm --filter @imake/api db:up",
+    "db:migrate": "pnpm --filter @imake/api db:migrate",
+    "db:seed": "pnpm --filter @imake/api db:seed",
+    "load": "pnpm --filter @imake/api load",
+    "openapi": "pnpm --filter @imake/api openapi",
+    "tokens": "pnpm --filter @imake/design-tokens generate"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "eslint": "^9.24.0",
+    "prettier": "^3.5.3",
+    "turbo": "^2.5.4",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.29.1"
+  }
+}

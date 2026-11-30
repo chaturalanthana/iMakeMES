@@ -1,0 +1,766 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "iMake MES API",
+    "version": "1.0.0",
+    "description": "Versioned HTTP API for the web app, the operator devices, and ERP integrations. All shopfloor writes append to the production ledger."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:3201"
+    }
+  ],
+  "components": {
+    "schemas": {
+      "WorkOrderInput": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "erp",
+              "csv",
+              "manual"
+            ]
+          },
+          "externalRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "productCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "factoryCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "qty": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d+)?$"
+          },
+          "uom": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "dueDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "trackingMode": {
+            "type": "string",
+            "enum": [
+              "batch",
+              "serialized",
+              "mixed"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "materialCode": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "qty": {
+                  "type": "string",
+                  "pattern": "^\\d+(\\.\\d+)?$"
+                },
+                "uom": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "input",
+                    "output"
+                  ],
+                  "default": "input"
+                }
+              },
+              "required": [
+                "materialCode",
+                "qty",
+                "uom"
+              ]
+            },
+            "default": []
+          }
+        },
+        "required": [
+          "source",
+          "productCode",
+          "factoryCode",
+          "qty",
+          "uom"
+        ]
+      },
+      "ExecutionEvent": {
+        "type": "object",
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "JOB_START",
+              "JOB_PAUSE",
+              "CONSUME",
+              "PRODUCE",
+              "SCRAP",
+              "TRANSFER_DISPATCH",
+              "TRANSFER_RECEIVED",
+              "TRANSFER_REJECTED",
+              "SPLIT",
+              "MERGE",
+              "BATCH_TO_PIECE",
+              "SERIALIZE",
+              "QC_RESULT",
+              "QC_HOLD",
+              "QC_RELEASE",
+              "QC_RETEST",
+              "REWORK",
+              "MACHINE_DOWN",
+              "MACHINE_UP",
+              "CHANGEOVER_START",
+              "CHANGEOVER_END",
+              "JOB_COMPLETE",
+              "RESOLUTION"
+            ]
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "localSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "default": []
+          },
+          "leaseEpoch": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "policyId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "jobId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "machineId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assignmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "batchId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pieceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "materialId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d+)?$"
+          },
+          "uom": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "fromLocationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "toLocationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "edgeId": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "acceptedQty": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d+)?$"
+          },
+          "rejectedQty": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d+)?$"
+          },
+          "discrepancyReason": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "scrapReason": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "holdId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "grade": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "qcResult": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ]
+          },
+          "sourceBatchIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "remainingQty": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d+)?$"
+          },
+          "approverId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "overrideReason": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "nullable": true
+                },
+                {
+                  "nullable": true
+                }
+              ]
+            }
+          },
+          "resolutionOf": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resolutionDecision": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "reject",
+              "adjust"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "configVersionId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "eventId",
+          "eventType",
+          "occurredAt"
+        ]
+      }
+    },
+    "parameters": {}
+  },
+  "paths": {
+    "/v1/work-orders": {
+      "post": {
+        "summary": "Create a work order manually",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "erp",
+                      "csv",
+                      "manual"
+                    ]
+                  },
+                  "externalRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "productCode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "factoryCode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "qty": {
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "uom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16
+                  },
+                  "dueDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "trackingMode": {
+                    "type": "string",
+                    "enum": [
+                      "batch",
+                      "serialized",
+                      "mixed"
+                    ]
+                  },
+                  "lines": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "materialCode": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        },
+                        "qty": {
+                          "type": "string",
+                          "pattern": "^\\d+(\\.\\d+)?$"
+                        },
+                        "uom": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 16
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "input",
+                            "output"
+                          ],
+                          "default": "input"
+                        }
+                      },
+                      "required": [
+                        "materialCode",
+                        "qty",
+                        "uom"
+                      ]
+                    },
+                    "default": []
+                  }
+                },
+                "required": [
+                  "source",
+                  "productCode",
+                  "factoryCode",
+                  "qty",
+                  "uom"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/v1/integrations/work-orders": {
+      "post": {
+        "summary": "Create a work order from ERP. Requires Idempotency-Key.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "erp",
+                      "csv",
+                      "manual"
+                    ]
+                  },
+                  "externalRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "productCode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "factoryCode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "qty": {
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "uom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16
+                  },
+                  "dueDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "trackingMode": {
+                    "type": "string",
+                    "enum": [
+                      "batch",
+                      "serialized",
+                      "mixed"
+                    ]
+                  },
+                  "lines": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "materialCode": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        },
+                        "qty": {
+                          "type": "string",
+                          "pattern": "^\\d+(\\.\\d+)?$"
+                        },
+                        "uom": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 16
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "input",
+                            "output"
+                          ],
+                          "default": "input"
+                        }
+                      },
+                      "required": [
+                        "materialCode",
+                        "qty",
+                        "uom"
+                      ]
+                    },
+                    "default": []
+                  }
+                },
+                "required": [
+                  "source",
+                  "productCode",
+                  "factoryCode",
+                  "qty",
+                  "uom"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created or replayed"
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "post": {
+        "summary": "Append a shopfloor event",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "eventId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "eventType": {
+                    "type": "string",
+                    "enum": [
+                      "JOB_START",
+                      "JOB_PAUSE",
+                      "CONSUME",
+                      "PRODUCE",
+                      "SCRAP",
+                      "TRANSFER_DISPATCH",
+                      "TRANSFER_RECEIVED",
+                      "TRANSFER_REJECTED",
+                      "SPLIT",
+                      "MERGE",
+                      "BATCH_TO_PIECE",
+                      "SERIALIZE",
+                      "QC_RESULT",
+                      "QC_HOLD",
+                      "QC_RELEASE",
+                      "QC_RETEST",
+                      "REWORK",
+                      "MACHINE_DOWN",
+                      "MACHINE_UP",
+                      "CHANGEOVER_START",
+                      "CHANGEOVER_END",
+                      "JOB_COMPLETE",
+                      "RESOLUTION"
+                    ]
+                  },
+                  "occurredAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "localSequence": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "dependsOn": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "default": []
+                  },
+                  "leaseEpoch": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "policyId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "jobId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "machineId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "assignmentId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "batchId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "pieceId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "materialId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "quantity": {
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "uom": {
+                    "type": "string",
+                    "maxLength": 16
+                  },
+                  "fromLocationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "toLocationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "edgeId": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "acceptedQty": {
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "rejectedQty": {
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "discrepancyReason": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "scrapReason": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "holdId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "grade": {
+                    "type": "string",
+                    "maxLength": 20
+                  },
+                  "qcResult": {
+                    "type": "string",
+                    "enum": [
+                      "pass",
+                      "fail"
+                    ]
+                  },
+                  "sourceBatchIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "remainingQty": {
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "approverId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "overrideReason": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "fields": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "nullable": true
+                        },
+                        {
+                          "nullable": true
+                        }
+                      ]
+                    }
+                  },
+                  "resolutionOf": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "resolutionDecision": {
+                    "type": "string",
+                    "enum": [
+                      "accept",
+                      "reject",
+                      "adjust"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "configVersionId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "eventId",
+                  "eventType",
+                  "occurredAt"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Accepted, duplicate, or quarantined"
+          }
+        }
+      }
+    },
+    "/v1/sync/push": {
+      "post": {
+        "summary": "Idempotent offline sync push",
+        "responses": {
+          "200": {
+            "description": "Per-event results"
+          }
+        }
+      }
+    }
+  }
+}
