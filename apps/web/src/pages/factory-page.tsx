@@ -13,6 +13,7 @@ import {
   type Column,
 } from '@imake/ui';
 import { api } from '../api.js';
+import { CancelIcon, PlusIcon, SaveIcon, TrashIcon } from '../ui-icons.js';
 import { ListPageHero } from './list-page-hero.js';
 import { looksLikeUuid, matchByIdOrCode, studioPath } from './studio/design-board.js';
 import { WarehouseHierarchyTable, type WarehouseNode } from './warehouse-hierarchy.js';
@@ -24,7 +25,7 @@ type List<T> = {
   sort?: string;
   filters?: Record<string, string>;
 };
-type ProductGroup = {
+type ProductFamily = {
   id: string;
   code: string;
   name: string;
@@ -35,21 +36,23 @@ type ProductGroup = {
   uom: string | null;
   versionCount: number;
   draftCount: number;
+  hasDesignBoard?: boolean;
   productCount: number;
   products: { id: string; code: string; name: string }[];
   status: 'published' | 'draft' | 'unpublished';
 };
 
-type Section = 'warehouses' | 'product-groups';
+type Section = 'warehouses' | 'product-families';
 
 const NAV: { id: Section; label: string }[] = [
   { id: 'warehouses', label: 'Warehouses' },
-  { id: 'product-groups', label: 'Product groups' },
+  { id: 'product-families', label: 'Product families' },
 ];
 
 function sectionFromSlug(slug: string | undefined): Section | null {
   if (!slug) return 'warehouses';
-  if (slug === 'warehouses' || slug === 'product-groups') return slug;
+  if (slug === 'warehouses' || slug === 'product-families') return slug;
+  if (slug === 'product-groups') return 'product-families';
   return null;
 }
 
@@ -65,20 +68,6 @@ type WarehouseForm = {
 };
 
 const emptyWarehouseForm = (): WarehouseForm => ({ code: '', name: '', parentId: null });
-
-type ProductGroupForm = {
-  code: string;
-  name: string;
-  maxBatchQty: string;
-  uom: string;
-};
-
-const emptyProductGroupForm = (): ProductGroupForm => ({
-  code: '',
-  name: '',
-  maxBatchQty: '100',
-  uom: 'KG',
-});
 
 export function FactoryPage() {
   const { factoryId: rawId = '', section: sectionSlug } = useParams<{
@@ -103,10 +92,16 @@ export function FactoryPage() {
     enabled: Boolean(factoryId),
     queryFn: () => api<List<WarehouseNode>>('/v1/locations?kind=warehouse'),
   });
-  const productGroups = useQuery({
+  const assignedFamilies = useQuery({
+    queryKey: ['factory-product-groups', factoryId],
+    enabled: Boolean(factoryId),
+    queryFn: () =>
+      api<List<ProductFamily>>(`/v1/factories/${encodeURIComponent(factoryId)}/product-groups`),
+  });
+  const registryFamilies = useQuery({
     queryKey: ['product-groups'],
     enabled: Boolean(factoryId),
-    queryFn: () => api<List<ProductGroup>>('/v1/product-groups'),
+    queryFn: () => api<List<ProductFamily>>('/v1/product-groups'),
   });
 
   const factoryWarehouses = useMemo(
@@ -119,33 +114,15 @@ export function FactoryPage() {
   const [warehouseError, setWarehouseError] = useState('');
   const [warehouseBusy, setWarehouseBusy] = useState(false);
   const [selectedWarehouseIds, setSelectedWarehouseIds] = useState<string[]>([]);
-
-  const [groupOpen, setGroupOpen] = useState(false);
-  const [groupForm, setGroupForm] = useState<ProductGroupForm>(emptyProductGroupForm);
-  const [groupError, setGroupError] = useState('');
-  const [groupBusy, setGroupBusy] = useState(false);
-  const [groupSearch, setGroupSearch] = useState('');
-  const [groupAppliedSearch, setGroupAppliedSearch] = useState('');
   const [warehouseSearch, setWarehouseSearch] = useState('');
   const [warehouseAppliedSearch, setWarehouseAppliedSearch] = useState('');
 
-  const productGroupRows = useMemo(() => {
-    const items = productGroups.data?.items ?? [];
-    const needle = groupAppliedSearch.trim().toLowerCase();
-    if (!needle) return items;
-    return items.filter((row) =>
-      [
-        row.code,
-        row.name,
-        row.status,
-        row.uom,
-        ...row.products.map((product) => `${product.code} ${product.name}`),
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(needle),
-    );
-  }, [groupAppliedSearch, productGroups.data?.items]);
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [assignFamilyId, setAssignFamilyId] = useState('');
+  const [assignError, setAssignError] = useState('');
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [familySearch, setFamilySearch] = useState('');
+  const [familyAppliedSearch, setFamilyAppliedSearch] = useState('');
 
   const filteredWarehouses = useMemo(() => {
     const needle = warehouseAppliedSearch.trim().toLowerCase();
@@ -155,23 +132,57 @@ export function FactoryPage() {
     );
   }, [factoryWarehouses, warehouseAppliedSearch]);
 
-  const productGroupTableData = useMemo(
+  const familyRows = useMemo(() => {
+    const items = assignedFamilies.data?.items ?? [];
+    const needle = familyAppliedSearch.trim().toLowerCase();
+    if (!needle) return items;
+    return items.filter((row) =>
+      [row.code, row.name, row.status, row.uom, ...row.products.map((p) => `${p.code} ${p.name}`)]
+        .join(' ')
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [assignedFamilies.data?.items, familyAppliedSearch]);
+
+  const assignableOptions = useMemo(() => {
+    const assigned = new Set((assignedFamilies.data?.items ?? []).map((row) => row.id));
+    return (registryFamilies.data?.items ?? [])
+      .filter((row) => !assigned.has(row.id))
+      .map((row) => ({ value: row.id, label: `${row.code} — ${row.name}` }));
+  }, [assignedFamilies.data?.items, registryFamilies.data?.items]);
+
+  async function unassignFamily(row: ProductFamily) {
+    if (!window.confirm(`Remove ${row.code} from this factory? Its factory artboard will be deleted.`)) {
+      return;
+    }
+    try {
+      await api(
+        `/v1/factories/${encodeURIComponent(factoryId)}/product-groups/${encodeURIComponent(row.id)}`,
+        { method: 'DELETE' },
+      );
+      await client.invalidateQueries({ queryKey: ['factory-product-groups', factoryId] });
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Remove failed');
+    }
+  }
+
+  const familyTableData = useMemo(
     () => ({
-      items: productGroupRows,
+      items: familyRows,
       page: {
-        limit: productGroupRows.length || 1,
+        limit: familyRows.length || 1,
         offset: 0,
-        total: productGroupRows.length,
+        total: familyRows.length,
         hasMore: false,
         nextCursor: null as null,
       },
       sort: 'code.asc',
       filters: {} as Record<string, string>,
     }),
-    [productGroupRows],
+    [familyRows],
   );
 
-  const productGroupColumns: Column<ProductGroup>[] = useMemo(
+  const familyColumns: Column<ProductFamily>[] = useMemo(
     () => [
       {
         id: 'code',
@@ -198,58 +209,9 @@ export function FactoryPage() {
         cell: (row) => row.productCount,
       },
       {
-        id: 'productList',
-        header: 'Linked products',
-        className: 'max-w-[18rem] truncate',
-        cell: (row) =>
-          row.products.length === 0
-            ? '—'
-            : row.products.map((product) => product.code).join(', '),
-      },
-      {
-        id: 'maxBatch',
-        header: 'Max batch',
-        align: 'right',
-        className: 'tabular-nums whitespace-nowrap',
-        cell: (row) =>
-          row.maxBatchQty == null ? '—' : `${row.maxBatchQty}${row.uom ? ` ${row.uom}` : ''}`,
-      },
-      {
-        id: 'uom',
-        header: 'UOM',
-        defaultHidden: true,
-        cell: (row) => row.uom ?? '—',
-      },
-      {
-        id: 'version',
-        header: 'Published ver.',
-        align: 'right',
-        className: 'tabular-nums',
-        cell: (row) => (row.publishedVersionNo == null ? '—' : `v${row.publishedVersionNo}`),
-      },
-      {
-        id: 'versions',
-        header: 'Versions',
-        align: 'right',
-        className: 'tabular-nums',
-        defaultHidden: true,
-        cell: (row) => row.versionCount,
-      },
-      {
-        id: 'drafts',
-        header: 'Drafts',
-        align: 'right',
-        className: 'tabular-nums',
-        defaultHidden: true,
-        cell: (row) => row.draftCount,
-      },
-      {
-        id: 'publishedAt',
-        header: 'Published at',
-        defaultHidden: true,
-        className: 'whitespace-nowrap',
-        cell: (row) =>
-          row.publishedAt ? new Date(row.publishedAt).toLocaleString() : '—',
+        id: 'board',
+        header: 'Artboard',
+        cell: (row) => (row.hasDesignBoard ? 'Configured' : 'Empty'),
       },
       {
         id: 'actions',
@@ -257,22 +219,30 @@ export function FactoryPage() {
         sticky: 'right',
         pickerLocked: true,
         cell: (row) => (
-          <button
-            type="button"
-            data-row-action
-            className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-muted)] transition-colors hover:bg-[rgb(118_184_82_/_0.12)] hover:text-[var(--color-brand-strong)]"
-            aria-label={`Open studio for ${row.name}`}
-            title="Open studio"
-            onClick={() =>
-              navigate(
-                studioPath(factoryCode, row.code),
-              )
-            }
-          >
-            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
-              <path d="M3 8h10M9 4l4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+          <div className="flex items-center justify-end gap-1">
+            <button
+              type="button"
+              data-row-action
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-muted)] transition-colors hover:bg-[rgb(118_184_82_/_0.12)] hover:text-[var(--color-brand-strong)]"
+              aria-label={`Open studio for ${row.name}`}
+              title="Open studio"
+              onClick={() => navigate(studioPath(factoryCode, row.code))}
+            >
+              <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
+                <path d="M3 8h10M9 4l4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-row-action
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-muted)] transition-colors hover:bg-[rgb(220_38_38_/_0.1)] hover:text-[var(--color-danger)]"
+              aria-label={`Remove ${row.name} from factory`}
+              title="Remove from factory"
+              onClick={() => void unassignFamily(row)}
+            >
+              <TrashIcon />
+            </button>
+          </div>
         ),
       },
     ],
@@ -302,15 +272,12 @@ export function FactoryPage() {
   }
   if (!factory) return <Navigate to="/masters" replace />;
   if (looksLikeUuid(factoryKey) && factoryKey !== factory.code) {
-    return (
-      <Navigate
-        to={factoryPath(factory.code, section ?? 'warehouses')}
-        replace
-      />
-    );
+    return <Navigate to={factoryPath(factory.code, section ?? 'warehouses')} replace />;
   }
   if (section === null) return <Navigate to={factoryPath(factoryCode)} replace />;
-  if (!sectionSlug) return <Navigate to={factoryPath(factoryCode)} replace />;
+  if (!sectionSlug || sectionSlug === 'product-groups') {
+    return <Navigate to={factoryPath(factoryCode, section)} replace />;
+  }
 
   function openCreateWarehouse(parent?: WarehouseNode) {
     setWarehouseForm({
@@ -375,45 +342,37 @@ export function FactoryPage() {
     }
   }
 
-  function openCreateGroup() {
-    setGroupForm(emptyProductGroupForm());
-    setGroupError('');
-    setGroupOpen(true);
+  function openAssign() {
+    setAssignFamilyId(assignableOptions[0]?.value ?? '');
+    setAssignError('');
+    setAssignOpen(true);
   }
 
-  async function saveProductGroup() {
-    const code = groupForm.code.trim().toUpperCase();
-    const name = groupForm.name.trim();
-    const maxBatchQty = groupForm.maxBatchQty.trim() || '100';
-    const uom = groupForm.uom.trim().toUpperCase() || 'KG';
-    if (!code || !name) {
-      setGroupError('Code and name are required.');
+  async function saveAssign() {
+    if (!assignFamilyId) {
+      setAssignError('Select a product family from the registry.');
       return;
     }
-    setGroupBusy(true);
-    setGroupError('');
+    setAssignBusy(true);
+    setAssignError('');
     try {
-      await api('/v1/product-groups', {
+      await api(`/v1/factories/${encodeURIComponent(factoryId)}/product-groups`, {
         method: 'POST',
-        body: JSON.stringify({ code, name, productIds: [], maxBatchQty, uom }),
+        body: JSON.stringify({ productGroupId: assignFamilyId }),
       });
-      setGroupOpen(false);
-      setGroupForm(emptyProductGroupForm());
-      await client.invalidateQueries({ queryKey: ['product-groups'] });
+      setAssignOpen(false);
+      setAssignFamilyId('');
+      await client.invalidateQueries({ queryKey: ['factory-product-groups', factoryId] });
     } catch (err) {
-      setGroupError(err instanceof Error ? err.message : 'Save failed');
+      setAssignError(err instanceof Error ? err.message : 'Assign failed');
     } finally {
-      setGroupBusy(false);
+      setAssignBusy(false);
     }
   }
 
   return (
     <>
-      <DocumentEditorLayout
-        open
-        title={factory.name}
-        onClose={() => navigate('/masters')}
-      >
+      <DocumentEditorLayout open title={factory.name} onClose={() => navigate('/masters')}>
         <div className="ibilz-master-workspace">
           <nav className="ibilz-master-workspace__nav" aria-label="Factory settings">
             <p className="ibilz-master-workspace__nav-label">Factory</p>
@@ -443,7 +402,12 @@ export function FactoryPage() {
                     setWarehouseSearch('');
                     setWarehouseAppliedSearch('');
                   }}
-                  actions={<Button onClick={() => openCreateWarehouse()}>New</Button>}
+                  actions={
+                    <Button onClick={() => openCreateWarehouse()}>
+                      <PlusIcon />
+                      New
+                    </Button>
+                  }
                 >
                   <WarehouseHierarchyTable
                     items={filteredWarehouses}
@@ -460,28 +424,33 @@ export function FactoryPage() {
             ) : (
               <div className="min-w-0">
                 <ListPageHero
-                  title="Product groups"
-                  search={groupSearch}
-                  onSearchChange={setGroupSearch}
-                  onSubmit={() => setGroupAppliedSearch(groupSearch)}
+                  title="Product families"
+                  search={familySearch}
+                  onSearchChange={setFamilySearch}
+                  onSubmit={() => setFamilyAppliedSearch(familySearch)}
                   onReset={() => {
-                    setGroupSearch('');
-                    setGroupAppliedSearch('');
+                    setFamilySearch('');
+                    setFamilyAppliedSearch('');
                   }}
-                  actions={<Button onClick={openCreateGroup}>New</Button>}
+                  actions={
+                    <Button onClick={openAssign} disabled={assignableOptions.length === 0}>
+                      <PlusIcon />
+                      Add family
+                    </Button>
+                  }
                 >
                   <DataTable
-                    tableId="factory.product-groups"
-                    columns={productGroupColumns}
-                    data={productGroupTableData}
-                    loading={productGroups.isLoading}
+                    tableId="factory.product-families"
+                    columns={familyColumns}
+                    data={familyTableData}
+                    loading={assignedFamilies.isLoading}
                     error={
-                      productGroups.error instanceof Error
-                        ? productGroups.error.message
+                      assignedFamilies.error instanceof Error
+                        ? assignedFamilies.error.message
                         : undefined
                     }
-                    emptyTitle="No product groups yet"
-                    emptyDetail="Create a product group to design its shopfloor studio."
+                    emptyTitle="No product families in this factory"
+                    emptyDetail="Add a product family from the registry, then open its studio to plan workstation flows for this factory."
                     getRowKey={(row) => row.id}
                     onRowClick={(row) => navigate(studioPath(factoryCode, row.code))}
                   />
@@ -523,7 +492,7 @@ export function FactoryPage() {
                       code: event.target.value.toUpperCase(),
                     }))
                   }
-                  placeholder="FG-STORE"
+                  placeholder="WH-01"
                   autoFocus
                 />
               </FormField>
@@ -534,7 +503,7 @@ export function FactoryPage() {
                   onChange={(event) =>
                     setWarehouseForm((current) => ({ ...current, name: event.target.value }))
                   }
-                  placeholder="Finished goods"
+                  placeholder="Raw materials"
                 />
               </FormField>
               <FormField label="Parent warehouse" htmlFor="factory-wh-parent">
@@ -542,20 +511,26 @@ export function FactoryPage() {
                   id="factory-wh-parent"
                   value={warehouseForm.parentId ?? ''}
                   options={parentOptions}
-                  onChange={(parentId) =>
-                    setWarehouseForm((current) => ({ ...current, parentId: parentId || null }))
+                  onChange={(value) =>
+                    setWarehouseForm((current) => ({
+                      ...current,
+                      parentId: value ? value : null,
+                    }))
                   }
-                  placeholder="No parent (root)"
                 />
               </FormField>
-              {warehouseError ? <p className="text-sm text-[var(--color-danger)]">{warehouseError}</p> : null}
+              {warehouseError ? (
+                <p className="text-sm text-[var(--color-danger)]">{warehouseError}</p>
+              ) : null}
             </div>
           </div>
           <div className="ibilz-modal-form__foot flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setWarehouseOpen(false)}>
+              <CancelIcon />
               Cancel
             </Button>
             <Button type="submit" loading={warehouseBusy}>
+              <SaveIcon />
               Save
             </Button>
           </div>
@@ -563,14 +538,14 @@ export function FactoryPage() {
       </Modal>
 
       <Modal
-        open={groupOpen}
-        title="New product group"
+        open={assignOpen}
+        title="Add product family"
         scrollForm
         onOpenChange={(next) => {
-          setGroupOpen(next);
+          setAssignOpen(next);
           if (!next) {
-            setGroupForm(emptyProductGroupForm());
-            setGroupError('');
+            setAssignFamilyId('');
+            setAssignError('');
           }
         }}
       >
@@ -578,69 +553,35 @@ export function FactoryPage() {
           className="ibilz-modal-form"
           onSubmit={(event) => {
             event.preventDefault();
-            void saveProductGroup();
+            void saveAssign();
           }}
         >
           <div className="ibilz-modal-form__scroll">
             <div className="flex flex-col gap-4">
-              <FormField label="Code" htmlFor="pg-code" required>
-                <TextInput
-                  id="pg-code"
-                  value={groupForm.code}
-                  onChange={(event) =>
-                    setGroupForm((current) => ({
-                      ...current,
-                      code: event.target.value.toUpperCase(),
-                    }))
-                  }
-                  placeholder="PANELS"
-                  autoFocus
+              <FormField label="Product family" htmlFor="factory-pf-assign" required>
+                <ChoiceSelect
+                  id="factory-pf-assign"
+                  value={assignFamilyId}
+                  options={assignableOptions}
+                  onChange={setAssignFamilyId}
                 />
               </FormField>
-              <FormField label="Name" htmlFor="pg-name" required>
-                <TextInput
-                  id="pg-name"
-                  value={groupForm.name}
-                  onChange={(event) =>
-                    setGroupForm((current) => ({ ...current, name: event.target.value }))
-                  }
-                  placeholder="Panels"
-                />
-              </FormField>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <FormField label="Max batch qty" htmlFor="pg-max">
-                  <TextInput
-                    id="pg-max"
-                    value={groupForm.maxBatchQty}
-                    onChange={(event) =>
-                      setGroupForm((current) => ({ ...current, maxBatchQty: event.target.value }))
-                    }
-                    placeholder="100"
-                  />
-                </FormField>
-                <FormField label="UOM" htmlFor="pg-uom">
-                  <TextInput
-                    id="pg-uom"
-                    value={groupForm.uom}
-                    onChange={(event) =>
-                      setGroupForm((current) => ({
-                        ...current,
-                        uom: event.target.value.toUpperCase(),
-                      }))
-                    }
-                    placeholder="KG"
-                  />
-                </FormField>
-              </div>
-              {groupError ? <p className="text-sm text-[var(--color-danger)]">{groupError}</p> : null}
+              {assignableOptions.length === 0 ? (
+                <p className="text-sm text-[var(--color-muted)]">
+                  Create product families in Configuration → Product families first.
+                </p>
+              ) : null}
+              {assignError ? <p className="text-sm text-[var(--color-danger)]">{assignError}</p> : null}
             </div>
           </div>
           <div className="ibilz-modal-form__foot flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setGroupOpen(false)}>
+            <Button type="button" variant="secondary" onClick={() => setAssignOpen(false)}>
+              <CancelIcon />
               Cancel
             </Button>
-            <Button type="submit" loading={groupBusy}>
-              Save
+            <Button type="submit" loading={assignBusy} disabled={assignableOptions.length === 0}>
+              <SaveIcon />
+              Add
             </Button>
           </div>
         </form>

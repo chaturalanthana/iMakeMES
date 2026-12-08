@@ -116,13 +116,13 @@ export async function releaseWorkOrder(actor: Actor, workOrderId: string) {
     }>(tx, 'SELECT * FROM core.work_orders WHERE id = $1 FOR UPDATE', [workOrderId]);
     if (!order) throw new AppError(404, 'NOT_FOUND', 'Work order was not found');
     if (order.status !== 'draft') throw new AppError(409, 'INVALID_STATE_TRANSITION', 'Only draft orders can be released');
-    if (!order.product_group_id) throw new AppError(422, 'VALIDATION_FAILED', 'Product is not in a product group');
+    if (!order.product_group_id) throw new AppError(422, 'VALIDATION_FAILED', 'Product is not in a product family');
     const version = await one<{ id: string; document: StudioDocument }>(
       tx,
       `SELECT id, document FROM studio.config_versions WHERE product_group_id = $1 AND status = 'published'`,
       [order.product_group_id],
     );
-    if (!version) throw new AppError(422, 'VALIDATION_FAILED', 'The product group has no published flow');
+    if (!version) throw new AppError(422, 'VALIDATION_FAILED', 'The product family has no published flow');
     const rule = await one<{ max_qty: string }>(
       tx,
       'SELECT max_qty FROM core.batch_sizing_rules WHERE product_group_id = $1 ORDER BY max_qty DESC LIMIT 1',

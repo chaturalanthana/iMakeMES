@@ -9,4 +9,6 @@
 - Operator devices are Android 8 or newer (minSdk 26), often shared, with a camera for machine QR codes.
 - MES creates production batches. ERP sends order demand and receives batch numbers, progress, consumption, output, QC, and scrap.
 - Quantities are decimal strings. The base unit conversion is a single factor.
-- One published configuration version is active per finished-goods product group. Jobs store that version id and do not follow later drafts.
+- Product families are a global registry; factories assign families they produce. Shopfloor artboards (workstation flows) are factory-scoped per assigned family, so the same family can have different flows in different factories.
+- Workstation definitions (machines, forms, warehouses, QC, stickers) are factory-global. A family artboard places/assigns those workstations and owns only layout and links; editing a workstation updates it for every family board in that factory.
+- One published configuration version is active per finished-goods product family. Jobs store that version id and do not follow later drafts.

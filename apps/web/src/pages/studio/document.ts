@@ -209,6 +209,9 @@ export const FIELD_TYPES = [
   'photo',
   'signature',
   'calculated',
+  'caption',
+  'image',
+  'line',
 ] as const;
 
 export const BUTTON_ACTIONS = [

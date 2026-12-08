@@ -7,6 +7,8 @@ import { FilterBar, PageActionsProvider, PageActionsSlot, PageHeader } from '@im
  */
 export function ListPageHero({
   title,
+  badge,
+  back,
   tabs,
   search,
   onSearchChange,
@@ -16,6 +18,8 @@ export function ListPageHero({
   children,
 }: {
   title: ReactNode;
+  badge?: ReactNode;
+  back?: ReactNode;
   tabs?: ReactNode;
   search: string;
   onSearchChange: (value: string) => void;
@@ -26,7 +30,7 @@ export function ListPageHero({
 }) {
   return (
     <PageActionsProvider>
-      <PageHeader title={title} />
+      <PageHeader title={title} badge={badge} back={back} />
       {tabs}
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 [&_.ibilz-filter-bar]:mb-0">

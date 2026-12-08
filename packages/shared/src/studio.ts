@@ -10,6 +10,9 @@ export const fieldTypeSchema = z.enum([
   'photo',
   'signature',
   'calculated',
+  'caption',
+  'image',
+  'line',
 ]);
 export type FieldType = z.infer<typeof fieldTypeSchema>;
 
@@ -61,9 +64,25 @@ const fieldSchema = z.object({
       }),
     )
     .optional(),
+  /** Global dataset whose items are this choice field's selections. */
+  datasetCode: z.string().trim().min(1).max(40).optional(),
+  /** Free position on the form board, as percentages of the screen. */
+  layout: z
+    .object({
+      x: z.number().min(0).max(100).optional(),
+      y: z.number().min(0).max(100).optional(),
+      w: z.number().min(1).max(100).optional(),
+      h: z.number().min(1).max(100).optional(),
+      span: z.union([z.literal(6), z.literal(12)]).optional(),
+      row: z.number().int().min(0).optional(),
+      col: z.union([z.literal(0), z.literal(6)]).optional(),
+    })
+    .optional(),
   visibleWhen: ruleExprSchema.optional(),
   formula: ruleExprSchema.optional(),
   record: z.boolean().default(true),
+  /** Display text, or an image URL, for caption and image elements. */
+  content: z.string().max(2000).optional(),
 });
 
 const materialLineSchema = z.object({
@@ -183,6 +202,9 @@ const SQL_TYPE: Record<FieldType, 'text' | 'num' | 'dec' | 'ts'> = {
   photo: 'text',
   signature: 'text',
   calculated: 'dec',
+  caption: 'text',
+  image: 'text',
+  line: 'text',
 };
 
 export function ledgerColumnName(field: { key: string; type: FieldType }): string {

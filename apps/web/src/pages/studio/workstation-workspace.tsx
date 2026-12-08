@@ -4,11 +4,22 @@ import type { LiveSearchItem, StudioField } from '@imake/shared';
 import { Button, DocumentEditorLayout, FormField, LiveSearchCombobox, Modal, Switch, TextInput } from '@imake/ui';
 import QRCode from 'qrcode';
 import { api } from '../../api.js';
-import { CancelIcon, PlusIcon, QrIcon, SaveIcon, TrashIcon } from '../../ui-icons.js';
+import { CancelIcon, CopyIcon, PhoneIcon, PlusIcon, QrIcon, SaveIcon, TrashIcon } from '../../ui-icons.js';
 import { WarehouseAssignTree } from '../warehouse-assign-tree.js';
 import type { WarehouseNode } from '../warehouse-hierarchy.js';
-import { loadDesignBoard, publishMachineBinding, syncDesignBoardToApi } from './design-board.js';
+import {
+  loadDesignBoard,
+  publishMachineBinding,
+  syncDesignBoardToApi,
+  type DesignBoardScope,
+} from './design-board.js';
 import { FormBuilder } from './form-builder.js';
+import {
+  clampMachineLayout,
+  MachineLayoutArtboard,
+  nextFreeMachineLayout,
+  resolveMachineLayout,
+} from './machine-layout-artboard.js';
 import { QrStickerDesigner } from './sticker/qr-sticker-designer.js';
 import {
   getDefaultStickerDesign,
@@ -30,11 +41,22 @@ export type QcGate = {
   name: string;
 };
 
+/** Position/size of a machine on the floor-layout artboard (virtual 960×600 floor). */
+export type MachineLayout = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Clockwise rotation in degrees (0–359). */
+  rotation?: number;
+};
+
 export type WorkstationMachine = {
   id: string;
   code: string;
   name: string;
   description: string;
+  layout?: MachineLayout;
 };
 
 export type WorkstationConfig = {
@@ -220,7 +242,7 @@ function UomCell({
 export function WorkstationWorkspace({
   open,
   workstation,
-  productGroupId = null,
+  boardScope = null,
   section: sectionProp,
   onSectionChange,
   formTab: formTabProp,
@@ -231,7 +253,7 @@ export function WorkstationWorkspace({
 }: {
   open: boolean;
   workstation: WorkstationConfig | null;
-  productGroupId?: string | null;
+  boardScope?: DesignBoardScope | null;
   section?: WorkstationSection;
   onSectionChange?: (section: WorkstationSection) => void;
   formTab?: FormBuilderTab;
@@ -242,6 +264,7 @@ export function WorkstationWorkspace({
 }) {
   const [sectionState, setSectionState] = useState<WorkstationSection>('details');
   const [formTabState, setFormTabState] = useState<FormBuilderTab>('in');
+  const [formPreviewOpen, setFormPreviewOpen] = useState(false);
   const section = sectionProp ?? sectionState;
   const formTab = formTabProp ?? formTabState;
   function setSection(next: WorkstationSection) {
@@ -271,6 +294,11 @@ export function WorkstationWorkspace({
   const [newMachineName, setNewMachineName] = useState('');
   const [newMachineDescription, setNewMachineDescription] = useState('');
   const [newMachineError, setNewMachineError] = useState('');
+  const [pendingMachineLayout, setPendingMachineLayout] = useState<MachineLayout | null>(null);
+  const [editMachine, setEditMachine] = useState<WorkstationMachine | null>(null);
+  const [editMachineName, setEditMachineName] = useState('');
+  const [editMachineDescription, setEditMachineDescription] = useState('');
+  const [editMachineError, setEditMachineError] = useState('');
   const [qrMachine, setQrMachine] = useState<WorkstationMachine | null>(null);
   const [qrSyncError, setQrSyncError] = useState('');
   const [qrSyncing, setQrSyncing] = useState(false);
@@ -311,6 +339,11 @@ export function WorkstationWorkspace({
     setNewMachineName('');
     setNewMachineDescription('');
     setNewMachineError('');
+    setPendingMachineLayout(null);
+    setEditMachine(null);
+    setEditMachineName('');
+    setEditMachineDescription('');
+    setEditMachineError('');
     setQrMachine(null);
     setQrSyncError('');
     setQrSyncing(false);
@@ -319,14 +352,14 @@ export function WorkstationWorkspace({
   }, [open, workstationKey]);
 
   useEffect(() => {
-    if (!qrMachine || !productGroupId || !draft) return;
+    if (!qrMachine || !boardScope || !draft) return;
     let cancelled = false;
     setQrSyncing(true);
     setQrSyncError('');
     void (async () => {
-      const board = loadDesignBoard(productGroupId);
-      await syncDesignBoardToApi(board.nodes, board.edges, productGroupId);
-      await publishMachineBinding(productGroupId, draft, qrMachine);
+      const board = loadDesignBoard(boardScope);
+      await syncDesignBoardToApi(board.nodes, board.edges, boardScope);
+      await publishMachineBinding(boardScope, draft, qrMachine);
     })()
       .catch((error: Error) => {
         if (!cancelled) setQrSyncError(error.message || 'Could not publish machine for scanning');
@@ -337,7 +370,7 @@ export function WorkstationWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [qrMachine, productGroupId, draft]);
+  }, [qrMachine, boardScope, draft]);
 
   if (!open || !draft) return null;
 
@@ -485,10 +518,11 @@ export function WorkstationWorkspace({
     setNewQcError('');
   }
 
-  function openCreateMachine() {
+  function openCreateMachine(layout?: MachineLayout) {
     setNewMachineName('');
     setNewMachineDescription('');
     setNewMachineError('');
+    setPendingMachineLayout(layout ?? null);
     setCreateMachineOpen(true);
   }
 
@@ -505,16 +539,78 @@ export function WorkstationWorkspace({
       code,
       name,
       description: newMachineDescription.trim(),
+      layout: pendingMachineLayout ?? nextFreeMachineLayout(currentDraft.machines),
     };
     const next = { ...currentDraft, machines: [...currentDraft.machines, machine] };
     persist(next);
-    if (productGroupId) {
-      void publishMachineBinding(productGroupId, next, machine).catch(() => undefined);
+    if (boardScope) {
+      void publishMachineBinding(boardScope, next, machine).catch(() => undefined);
     }
     setCreateMachineOpen(false);
     setNewMachineName('');
     setNewMachineDescription('');
     setNewMachineError('');
+    setPendingMachineLayout(null);
+  }
+
+  function openEditMachine(machine: WorkstationMachine) {
+    setEditMachine(machine);
+    setEditMachineName(machine.name);
+    setEditMachineDescription(machine.description);
+    setEditMachineError('');
+  }
+
+  function saveEditMachine() {
+    if (!editMachine) return;
+    const name = editMachineName.trim();
+    if (!name) {
+      setEditMachineError('Name is required.');
+      return;
+    }
+    const updated: WorkstationMachine = {
+      ...editMachine,
+      name,
+      description: editMachineDescription.trim(),
+    };
+    const next = {
+      ...currentDraft,
+      machines: currentDraft.machines.map((machine) =>
+        machine.id === updated.id ? updated : machine,
+      ),
+    };
+    persist(next);
+    if (boardScope) {
+      void publishMachineBinding(boardScope, next, updated).catch(() => undefined);
+    }
+    setEditMachine(null);
+    setEditMachineError('');
+  }
+
+  function duplicateMachine(
+    machine: WorkstationMachine,
+    layout: MachineLayout,
+  ): WorkstationMachine | null {
+    const used = new Set(currentDraft.machines.map((item) => item.code));
+    const copy: WorkstationMachine = {
+      id: `mch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      code: machineCode(currentDraft.code, used),
+      name: `${machine.name} copy`,
+      description: machine.description,
+      layout: clampMachineLayout({ ...layout, x: layout.x + 28, y: layout.y + 28 }),
+    };
+    const next = { ...currentDraft, machines: [...currentDraft.machines, copy] };
+    persist(next);
+    if (boardScope) {
+      void publishMachineBinding(boardScope, next, copy).catch(() => undefined);
+    }
+    return copy;
+  }
+
+  function removeMachine(machine: WorkstationMachine) {
+    persist({
+      ...currentDraft,
+      machines: currentDraft.machines.filter((item) => item.id !== machine.id),
+    });
   }
 
   return (
@@ -622,7 +718,11 @@ export function WorkstationWorkspace({
                       {tab.label}
                     </button>
                   ))}
-                  <span className="ml-auto flex items-center self-center pb-2">
+                  <span className="ml-auto flex items-center gap-3 self-center pb-2">
+                    <Button type="button" variant="secondary" onClick={() => setFormPreviewOpen(true)}>
+                      <PhoneIcon />
+                      Preview
+                    </Button>
                     <Switch
                       id={`ws-form-${formTab}-active`}
                       checked={formTab === 'in' ? currentDraft.inFormActive : currentDraft.outFormActive}
@@ -638,13 +738,16 @@ export function WorkstationWorkspace({
                     />
                   </span>
                 </div>
-                <div className="min-h-0 flex-1">
+                <div className="flex min-h-0 flex-1 flex-col">
                   {formTab === 'in' ? (
                     <FormBuilder
                       fields={currentDraft.inForm}
                       selectedFieldId={selectedInFieldId}
                       onSelectField={setSelectedInFieldId}
                       onChange={(inForm) => persist({ ...currentDraft, inForm })}
+                      previewLabel="IN form"
+                      previewOpen={formPreviewOpen}
+                      onPreviewOpenChange={setFormPreviewOpen}
                     />
                   ) : (
                     <FormBuilder
@@ -652,93 +755,24 @@ export function WorkstationWorkspace({
                       selectedFieldId={selectedOutFieldId}
                       onSelectField={setSelectedOutFieldId}
                       onChange={(outForm) => persist({ ...currentDraft, outForm })}
+                      previewLabel="OUT form"
+                      previewOpen={formPreviewOpen}
+                      onPreviewOpenChange={setFormPreviewOpen}
                     />
                   )}
                 </div>
               </div>
             ) : section === 'machines' ? (
-              <div className="max-w-5xl">
-                <div className="mb-5 flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-semibold">Machines</h2>
-                    <p className="mt-1 text-sm text-[var(--color-muted)]">
-                      {currentDraft.machines.length === 0
-                        ? 'No machines registered'
-                        : `${currentDraft.machines.length} machine${currentDraft.machines.length === 1 ? '' : 's'}`}
-                    </p>
-                  </div>
-                  <Button onClick={openCreateMachine}>
-                    <PlusIcon />
-                    New machine
-                  </Button>
-                </div>
-                {currentDraft.machines.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={openCreateMachine}
-                    className="flex w-full flex-col items-center justify-center gap-3 rounded-[var(--radius-md)] border border-dashed border-[var(--color-line)] bg-[var(--color-canvas)] px-6 py-14 text-center transition-colors hover:border-[var(--color-brand)] hover:bg-[rgb(118_184_82_/_0.06)]"
-                  >
-                    <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[rgb(118_184_82_/_0.14)] text-[var(--color-brand-strong)]">
-                      <MachineGlyph />
-                    </span>
-                    <span className="text-base font-semibold text-[var(--color-ink)]">Register a machine</span>
-                  </button>
-                ) : (
-                  <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                    {currentDraft.machines.map((machine) => (
-                      <article
-                        key={machine.id}
-                        className="group rounded-[var(--radius-md)] bg-[var(--color-canvas)] p-5 transition-colors hover:bg-[rgb(118_184_82_/_0.06)]"
-                      >
-                        <div className="flex items-start gap-4">
-                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[rgb(118_184_82_/_0.12)] text-[var(--color-brand-strong)]">
-                            <MachineGlyph />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="truncate text-base font-semibold text-[var(--color-ink)]">{machine.name}</p>
-                                <span className="mt-1.5 inline-flex rounded-full bg-[var(--color-canvas)] px-2.5 py-0.5 text-xs font-bold tracking-wide text-[var(--color-muted)]">
-                                  {machine.code}
-                                </span>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  aria-label="Open machine QR"
-                                  title="Machine QR"
-                                  className="inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-muted)] transition-colors hover:bg-[rgb(118_184_82_/_0.12)] hover:text-[var(--color-brand-strong)]"
-                                  onClick={() => setQrMachine(machine)}
-                                >
-                                  <QrIcon className="h-5 w-5 shrink-0" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Remove machine"
-                                  title="Remove"
-                                  className="inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-muted)] transition-colors hover:bg-[rgb(220_38_38_/_0.1)] hover:text-[var(--color-danger)]"
-                                  onClick={() =>
-                                    persist({
-                                      ...currentDraft,
-                                      machines: currentDraft.machines.filter((item) => item.id !== machine.id),
-                                    })
-                                  }
-                                >
-                                  <TrashIcon />
-                                </button>
-                              </div>
-                            </div>
-                            {machine.description ? (
-                              <p className="mt-3 line-clamp-2 text-sm leading-relaxed text-[var(--color-muted)]">
-                                {machine.description}
-                              </p>
-                            ) : null}
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
+              <div className="ibilz-machine-board flex min-h-0 w-full flex-1 flex-col">
+                <MachineLayoutArtboard
+                  machines={currentDraft.machines}
+                  onChange={(machines) => persist({ ...currentDraft, machines })}
+                  onNewMachine={(layout) => openCreateMachine(layout)}
+                  onEditMachine={openEditMachine}
+                  onDuplicateMachine={duplicateMachine}
+                  onRemoveMachine={removeMachine}
+                  onQrMachine={setQrMachine}
+                />
                 {error ? <p className="mt-3 text-sm text-[var(--color-danger)]">{error}</p> : null}
               </div>
             ) : section === 'warehouses' ? (
@@ -1018,6 +1052,7 @@ export function WorkstationWorkspace({
             setNewMachineName('');
             setNewMachineDescription('');
             setNewMachineError('');
+            setPendingMachineLayout(null);
           }
         }}
       >
@@ -1063,6 +1098,110 @@ export function WorkstationWorkspace({
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(editMachine)}
+        title={editMachine ? `Machine · ${editMachine.code}` : 'Machine'}
+        scrollForm
+        onOpenChange={(next) => {
+          if (!next) {
+            setEditMachine(null);
+            setEditMachineError('');
+          }
+        }}
+      >
+        {editMachine ? (
+          <form
+            className="ibilz-modal-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              saveEditMachine();
+            }}
+          >
+            <div className="ibilz-modal-form__scroll">
+              <div className="flex flex-col gap-4">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[rgb(118_184_82_/_0.12)] text-[var(--color-brand-strong)]">
+                    <MachineGlyph />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[var(--color-ink)]">{editMachine.name}</p>
+                    <p className="text-xs font-medium text-[var(--color-muted)]">
+                      {editMachine.code} · drag it on the floor plan to reposition
+                    </p>
+                  </div>
+                </div>
+                <FormField label="Code" htmlFor="edit-machine-code">
+                  <TextInput id="edit-machine-code" value={editMachine.code} readOnly />
+                </FormField>
+                <FormField label="Name" htmlFor="edit-machine-name" required error={editMachineError || undefined}>
+                  <TextInput
+                    id="edit-machine-name"
+                    value={editMachineName}
+                    onChange={(event) => {
+                      setEditMachineError('');
+                      setEditMachineName(event.target.value);
+                    }}
+                    placeholder="Mixer line 1"
+                    autoFocus
+                  />
+                </FormField>
+                <FormField label="Description" htmlFor="edit-machine-description">
+                  <textarea
+                    id="edit-machine-description"
+                    className="min-h-24 w-full rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface)] px-3.5 py-2.5 text-[15px] outline-none transition-colors focus:border-[var(--color-brand)] focus:ring-2 focus:ring-[var(--color-brand)]/20"
+                    value={editMachineDescription}
+                    onChange={(event) => setEditMachineDescription(event.target.value)}
+                  />
+                </FormField>
+              </div>
+            </div>
+            <div className="ibilz-modal-form__foot flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  const source = editMachine;
+                  const index = currentDraft.machines.findIndex(
+                    (machine) => machine.id === source.id,
+                  );
+                  const layoutMachine =
+                    currentDraft.machines.find((machine) => machine.id === source.id) ?? source;
+                  setEditMachine(null);
+                  duplicateMachine(
+                    layoutMachine,
+                    resolveMachineLayout(layoutMachine, Math.max(0, index)),
+                  );
+                }}
+              >
+                <CopyIcon />
+                Duplicate
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  const source = editMachine;
+                  setEditMachine(null);
+                  setQrMachine(source);
+                }}
+              >
+                <QrIcon />
+                QR code
+              </Button>
+              <span className="flex-1" />
+              <Button type="button" variant="secondary" onClick={() => setEditMachine(null)}>
+                <CancelIcon />
+                Cancel
+              </Button>
+              <Button type="submit">
+                <SaveIcon />
+                Save
+              </Button>
+            </div>
+          </form>
+        ) : null}
       </Modal>
 
       <Modal

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { listResponse } from '@imake/shared';
 import { pool } from '../db/pool.js';
-import { one, withTx } from '../db/tx.js';
+import { many, one, withTx } from '../db/tx.js';
 import { AppError } from '../http.js';
 import { assertPermission, covers, listFactoriesDrizzle, type Actor } from './auth.js';
 
@@ -117,16 +117,83 @@ export async function createProduct(actor: Actor, input: unknown) {
   assertPermission(actor, 'products.manage');
   const body = named
     .extend({
+      description: z.string().trim().max(500).default(''),
+      kind: z.enum(['FG', 'SFG']).default('FG'),
       uom: z.string().min(1).max(16),
       trackingMode: z.enum(['batch', 'serialized', 'mixed']).default('batch'),
+      productGroupId: z.string().uuid().optional(),
     })
     .parse(input);
-  const id = randomUUID();
-  await pool.query(
-    'INSERT INTO core.products (id, code, name, uom_code, tracking_mode) VALUES ($1, $2, $3, $4, $5)',
-    [id, body.code, body.name, body.uom, body.trackingMode],
+  return withTx(async (client) => {
+    const id = randomUUID();
+    await client.query(
+      `INSERT INTO core.products (id, code, name, description, kind, uom_code, tracking_mode)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [id, body.code, body.name, body.description, body.kind, body.uom, body.trackingMode],
+    );
+    if (body.productGroupId) {
+      const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [
+        body.productGroupId,
+      ]);
+      if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+      await client.query(
+        `INSERT INTO core.product_group_products (group_id, product_id)
+         VALUES ($1, $2)
+         ON CONFLICT DO NOTHING`,
+        [body.productGroupId, id],
+      );
+    }
+    return {
+      id,
+      code: body.code,
+      name: body.name,
+      description: body.description,
+      kind: body.kind,
+      uom: body.uom,
+      trackingMode: body.trackingMode,
+      productGroupId: body.productGroupId ?? null,
+    };
+  });
+}
+
+export async function listProducts(actor: Actor, filters?: { kind?: string; search?: string }) {
+  assertPermission(actor, 'products.manage');
+  const kind = filters?.kind === 'FG' || filters?.kind === 'SFG' ? filters.kind : null;
+  const search = filters?.search?.trim() || null;
+  const result = await pool.query<{
+    id: string;
+    code: string;
+    name: string;
+    description: string;
+    kind: string;
+    uom_code: string;
+    tracking_mode: string;
+    status: string;
+  }>(
+    `SELECT id, code, name, description, kind, uom_code, tracking_mode, status
+     FROM core.products
+     WHERE ($1::text IS NULL OR kind = $1)
+       AND (
+         $2::text IS NULL
+         OR code ILIKE '%' || $2 || '%'
+         OR name ILIKE '%' || $2 || '%'
+         OR description ILIKE '%' || $2 || '%'
+       )
+     ORDER BY code ASC
+     LIMIT 500`,
+    [kind, search],
   );
-  return { id, ...body };
+  const items = result.rows.map((row) => ({
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    description: row.description,
+    kind: row.kind as 'FG' | 'SFG',
+    uom: row.uom_code,
+    trackingMode: row.tracking_mode,
+    status: row.status,
+  }));
+  return listResponse(items, { limit: 500, offset: 0, total: items.length, sort: 'code.asc' });
 }
 
 export async function createProductGroup(actor: Actor, input: unknown) {
@@ -165,7 +232,14 @@ export async function listProductGroups(actor: Actor) {
     published_at: string | null;
     version_count: number;
     draft_count: number;
-    products: { id: string; code: string; name: string }[] | null;
+    products: {
+      id: string;
+      code: string;
+      name: string;
+      kind: string;
+      uom: string;
+      trackingMode: string;
+    }[] | null;
   }>(
     `SELECT pg.id, pg.code, pg.name, pg.published_version_id,
             bsr.max_qty::text AS max_qty,
@@ -175,7 +249,18 @@ export async function listProductGroups(actor: Actor) {
             (SELECT count(*)::int FROM studio.config_versions v WHERE v.product_group_id = pg.id) AS version_count,
             (SELECT count(*)::int FROM studio.config_drafts d WHERE d.product_group_id = pg.id) AS draft_count,
             COALESCE(
-              json_agg(json_build_object('id', p.id, 'code', p.code, 'name', p.name) ORDER BY p.code)
+              json_agg(
+                json_build_object(
+                  'id', p.id,
+                  'code', p.code,
+                  'name', p.name,
+                  'description', p.description,
+                  'kind', p.kind,
+                  'uom', p.uom_code,
+                  'trackingMode', p.tracking_mode
+                )
+                ORDER BY p.code
+              )
               FILTER (WHERE p.id IS NOT NULL),
               '[]'::json
             ) AS products
@@ -209,6 +294,362 @@ export async function listProductGroups(actor: Actor) {
     status: row.published_version_id ? 'published' : row.draft_count > 0 ? 'draft' : 'unpublished',
   }));
   return listResponse(items, { limit: 500, offset: 0, total: items.length, sort: 'code.asc' });
+}
+
+export async function getProductGroup(actor: Actor, productGroupIdOrCode: string) {
+  assertPermission(actor, 'studio.edit');
+  const listed = await listProductGroups(actor);
+  const match = listed.items.find(
+    (item) => item.id === productGroupIdOrCode || item.code === productGroupIdOrCode,
+  );
+  if (!match) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+  return match;
+}
+
+export async function assignProductsToGroup(actor: Actor, productGroupId: string, input: unknown) {
+  assertPermission(actor, 'products.manage');
+  const body = z.object({ productIds: z.array(z.string().uuid()).min(1) }).parse(input);
+  return withTx(async (client) => {
+    const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
+    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+    for (const productId of body.productIds) {
+      const product = await one(client, 'SELECT id FROM core.products WHERE id = $1', [productId]);
+      if (!product) throw new AppError(404, 'NOT_FOUND', `Product ${productId} was not found`);
+      await client.query(
+        `INSERT INTO core.product_group_products (group_id, product_id)
+         VALUES ($1, $2)
+         ON CONFLICT DO NOTHING`,
+        [productGroupId, productId],
+      );
+    }
+    return { ok: true, productGroupId, productIds: body.productIds };
+  });
+}
+
+export async function removeProductFromGroup(actor: Actor, productGroupId: string, productId: string) {
+  assertPermission(actor, 'products.manage');
+  return withTx(async (client) => {
+    const result = await client.query(
+      'DELETE FROM core.product_group_products WHERE group_id = $1 AND product_id = $2',
+      [productGroupId, productId],
+    );
+    if (!result.rowCount) {
+      throw new AppError(404, 'NOT_FOUND', 'Product is not linked to this family');
+    }
+    return { ok: true };
+  });
+}
+
+function parseSimpleCsv(text: string) {
+  const lines = text.trim().split(/\r?\n/).filter(Boolean);
+  const header = (lines.shift() ?? '').split(',').map((cell) => cell.trim());
+  return lines.map((line, index) => {
+    const cells = line.split(',').map((cell) => cell.trim());
+    const raw = Object.fromEntries(header.map((key, cell) => [key, cells[cell] ?? '']));
+    return { row: index + 2, raw };
+  });
+}
+
+function normalizeProductImportRow(raw: Record<string, string>) {
+  const pick = (...keys: string[]) => {
+    for (const key of keys) {
+      const hit = Object.entries(raw).find(([k]) => k.trim().toLowerCase() === key.toLowerCase());
+      if (hit?.[1]?.trim()) return hit[1].trim();
+    }
+    return '';
+  };
+  const kindRaw = pick('kind', 'type', 'productKind').toUpperCase();
+  const kind = kindRaw === 'SFG' || kindRaw === 'SEMI' || kindRaw === 'SEMI-FINISHED' ? 'SFG' : 'FG';
+  const trackingRaw = pick('trackingMode', 'tracking', 'tracking_mode').toLowerCase();
+  const trackingMode =
+    trackingRaw === 'serialized' || trackingRaw === 'serial'
+      ? 'serialized'
+      : trackingRaw === 'mixed'
+        ? 'mixed'
+        : 'batch';
+  return {
+    code: pick('code', 'productCode', 'product_code').toUpperCase(),
+    name: pick('name', 'productName', 'product_name'),
+    description: pick('description', 'desc', 'productDescription'),
+    kind: kind as 'FG' | 'SFG',
+    uom: pick('uom', 'uomCode', 'uom_code').toUpperCase() || 'KG',
+    trackingMode: trackingMode as 'batch' | 'serialized' | 'mixed',
+  };
+}
+
+export async function previewProductFamilyImport(
+  actor: Actor,
+  productGroupId: string,
+  filename: string,
+  csv: string,
+) {
+  assertPermission(actor, 'products.manage');
+  const rows = parseSimpleCsv(csv);
+  return withTx(async (tx) => {
+    const group = await one(tx, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
+    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+    const id = randomUUID();
+    const stored: Array<{
+      row: number;
+      raw: Record<string, string>;
+      errors: string[];
+      action?: 'create' | 'link' | 'create_and_link';
+    }> = [];
+
+    for (const row of rows) {
+      const normalized = normalizeProductImportRow(row.raw);
+      const errors: string[] = [];
+      if (!normalized.code) errors.push('code is required');
+      if (!normalized.name) errors.push('name is required');
+      if (!normalized.uom) errors.push('uom is required');
+
+      let action: 'create' | 'link' | 'create_and_link' | undefined;
+      if (errors.length === 0) {
+        const existing = await one<{ id: string; kind: string }>(
+          tx,
+          'SELECT id, kind FROM core.products WHERE code = $1',
+          [normalized.code],
+        );
+        if (existing) {
+          const linked = await one(
+            tx,
+            'SELECT 1 FROM core.product_group_products WHERE group_id = $1 AND product_id = $2',
+            [productGroupId, existing.id],
+          );
+          if (linked) errors.push('Product is already in this family');
+          else action = 'link';
+        } else {
+          action = 'create_and_link';
+        }
+      }
+
+      stored.push({
+        row: row.row,
+        raw: {
+          ...row.raw,
+          code: normalized.code,
+          name: normalized.name,
+          description: normalized.description,
+          kind: normalized.kind,
+          uom: normalized.uom,
+          trackingMode: normalized.trackingMode,
+          _action: action ?? '',
+        },
+        errors,
+        action,
+      });
+    }
+
+    const ok = stored.filter((row) => row.errors.length === 0).length;
+    await tx.query(
+      `INSERT INTO integration.import_batches (id, filename, status, created_by, summary)
+       VALUES ($1, $2, 'preview', $3, $4)`,
+      [
+        id,
+        filename,
+        actor.id,
+        {
+          type: 'product_family_products',
+          productGroupId,
+          rows: rows.length,
+          ok,
+          failed: rows.length - ok,
+        },
+      ],
+    );
+    for (const row of stored) {
+      await tx.query(
+        `INSERT INTO integration.import_rows (id, batch_id, row_no, raw, errors)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [randomUUID(), id, row.row, row.raw, JSON.stringify(row.errors)],
+      );
+    }
+    return {
+      id,
+      rows: stored.map(({ row, raw, errors, action }) => ({ row, raw, errors, action })),
+      summary: { rows: rows.length, ok, failed: rows.length - ok },
+    };
+  });
+}
+
+export async function commitProductFamilyImport(actor: Actor, productGroupId: string, importId: string) {
+  assertPermission(actor, 'products.manage');
+  return withTx(async (tx) => {
+    const batch = await one<{ status: string; summary: { type?: string; productGroupId?: string } }>(
+      tx,
+      'SELECT status, summary FROM integration.import_batches WHERE id = $1 FOR UPDATE',
+      [importId],
+    );
+    if (!batch) throw new AppError(404, 'NOT_FOUND', 'Import was not found');
+    if (batch.status !== 'preview') throw new AppError(409, 'INVALID_STATE_TRANSITION', 'Import is not a preview');
+    if (batch.summary?.type !== 'product_family_products' || batch.summary.productGroupId !== productGroupId) {
+      throw new AppError(422, 'VALIDATION_FAILED', 'Import does not belong to this product family');
+    }
+
+    const group = await one(tx, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
+    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+
+    const rows = await many<{ row_no: number; raw: Record<string, string>; errors: unknown }>(
+      tx,
+      'SELECT row_no, raw, errors FROM integration.import_rows WHERE batch_id = $1 ORDER BY row_no',
+      [importId],
+    );
+
+    const linked: Array<{ id: string; code: string; created: boolean }> = [];
+    for (const row of rows) {
+      const errors = Array.isArray(row.errors)
+        ? row.errors
+        : typeof row.errors === 'string'
+          ? (JSON.parse(row.errors) as string[])
+          : [];
+      if (errors.length > 0) continue;
+
+      const normalized = normalizeProductImportRow(row.raw);
+      let product = await one<{ id: string; code: string }>(
+        tx,
+        'SELECT id, code FROM core.products WHERE code = $1',
+        [normalized.code],
+      );
+      let created = false;
+      if (!product) {
+        const id = randomUUID();
+        await tx.query(
+          `INSERT INTO core.products (id, code, name, description, kind, uom_code, tracking_mode)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            id,
+            normalized.code,
+            normalized.name,
+            normalized.description,
+            normalized.kind,
+            normalized.uom,
+            normalized.trackingMode,
+          ],
+        );
+        product = { id, code: normalized.code };
+        created = true;
+      }
+      await tx.query(
+        `INSERT INTO core.product_group_products (group_id, product_id)
+         VALUES ($1, $2)
+         ON CONFLICT DO NOTHING`,
+        [productGroupId, product.id],
+      );
+      linked.push({ id: product.id, code: product.code, created });
+    }
+
+    await tx.query(`UPDATE integration.import_batches SET status = 'committed' WHERE id = $1`, [importId]);
+    return { id: importId, linked };
+  });
+}
+
+export async function listFactoryProductGroups(actor: Actor, factoryId: string) {
+  assertPermission(actor, 'factories.view');
+  if (!covers(actor, { factoryId })) throw new AppError(403, 'FORBIDDEN', 'Factory is outside your scope');
+  const exists = await pool.query('SELECT id FROM core.factories WHERE id = $1', [factoryId]);
+  if (!exists.rowCount) throw new AppError(404, 'NOT_FOUND', 'Factory was not found');
+
+  const result = await pool.query<{
+    id: string;
+    code: string;
+    name: string;
+    published_version_id: string | null;
+    max_qty: string | null;
+    uom_code: string | null;
+    published_version_no: number | null;
+    published_at: string | null;
+    version_count: number;
+    draft_count: number;
+    has_design_board: boolean;
+    products: { id: string; code: string; name: string }[] | null;
+  }>(
+    `SELECT pg.id, pg.code, pg.name, pg.published_version_id,
+            bsr.max_qty::text AS max_qty,
+            bsr.uom_code,
+            cv.version_no AS published_version_no,
+            cv.published_at,
+            (SELECT count(*)::int FROM studio.config_versions v WHERE v.product_group_id = pg.id) AS version_count,
+            (SELECT count(*)::int FROM studio.config_drafts d WHERE d.product_group_id = pg.id) AS draft_count,
+            EXISTS (
+              SELECT 1 FROM studio.design_boards db
+              WHERE db.factory_id = fpg.factory_id AND db.product_group_id = pg.id
+                AND jsonb_array_length(COALESCE(db.document->'nodes', '[]'::jsonb)) > 0
+            ) AS has_design_board,
+            COALESCE(
+              json_agg(json_build_object('id', p.id, 'code', p.code, 'name', p.name) ORDER BY p.code)
+              FILTER (WHERE p.id IS NOT NULL),
+              '[]'::json
+            ) AS products
+     FROM core.factory_product_groups fpg
+     JOIN core.product_groups pg ON pg.id = fpg.product_group_id
+     LEFT JOIN LATERAL (
+       SELECT max_qty, uom_code
+       FROM core.batch_sizing_rules
+       WHERE product_group_id = pg.id
+       ORDER BY id
+       LIMIT 1
+     ) bsr ON true
+     LEFT JOIN studio.config_versions cv ON cv.id = pg.published_version_id
+     LEFT JOIN core.product_group_products pgp ON pgp.group_id = pg.id
+     LEFT JOIN core.products p ON p.id = pgp.product_id
+     WHERE fpg.factory_id = $1
+     GROUP BY pg.id, fpg.factory_id, bsr.max_qty, bsr.uom_code, cv.version_no, cv.published_at
+     ORDER BY pg.code ASC`,
+    [factoryId],
+  );
+  const items = result.rows.map((row) => ({
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    publishedVersionId: row.published_version_id,
+    publishedVersionNo: row.published_version_no,
+    publishedAt: row.published_at,
+    maxBatchQty: row.max_qty,
+    uom: row.uom_code,
+    versionCount: row.version_count,
+    draftCount: row.draft_count,
+    hasDesignBoard: row.has_design_board,
+    productCount: (row.products ?? []).length,
+    products: row.products ?? [],
+    status: row.published_version_id ? 'published' : row.draft_count > 0 ? 'draft' : 'unpublished',
+  }));
+  return listResponse(items, { limit: 500, offset: 0, total: items.length, sort: 'code.asc' });
+}
+
+export async function assignProductGroupToFactory(actor: Actor, factoryId: string, input: unknown) {
+  assertPermission(actor, 'factories.manage');
+  if (!covers(actor, { factoryId })) throw new AppError(403, 'FORBIDDEN', 'Factory is outside your scope');
+  const body = z.object({ productGroupId: z.string().uuid() }).parse(input);
+  return withTx(async (client) => {
+    const factory = await one(client, 'SELECT id FROM core.factories WHERE id = $1', [factoryId]);
+    if (!factory) throw new AppError(404, 'NOT_FOUND', 'Factory was not found');
+    const group = await one<{ id: string; code: string; name: string }>(
+      client,
+      'SELECT id, code, name FROM core.product_groups WHERE id = $1',
+      [body.productGroupId],
+    );
+    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+    await client.query(
+      `INSERT INTO core.factory_product_groups (factory_id, product_group_id)
+       VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
+      [factoryId, body.productGroupId],
+    );
+    return { factoryId, productGroupId: group.id, code: group.code, name: group.name };
+  });
+}
+
+export async function unassignProductGroupFromFactory(actor: Actor, factoryId: string, productGroupId: string) {
+  assertPermission(actor, 'factories.manage');
+  if (!covers(actor, { factoryId })) throw new AppError(403, 'FORBIDDEN', 'Factory is outside your scope');
+  return withTx(async (client) => {
+    const result = await client.query(
+      'DELETE FROM core.factory_product_groups WHERE factory_id = $1 AND product_group_id = $2',
+      [factoryId, productGroupId],
+    );
+    if (!result.rowCount) throw new AppError(404, 'NOT_FOUND', 'Product family is not assigned to this factory');
+    return { ok: true };
+  });
 }
 
 async function assertValidParent(

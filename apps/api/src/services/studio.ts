@@ -33,7 +33,7 @@ export async function saveDraft(actor: Actor, productGroupId: string, document: 
   }
   return withTx(async (client) => {
     const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
-    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product group was not found');
+    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
     const id = randomUUID();
     await client.query(
       `INSERT INTO studio.config_drafts (id, product_group_id, document, updated_by) VALUES ($1, $2, $3, $4)`,
@@ -384,6 +384,7 @@ type DesignBoardNodeData = {
   uom?: string;
   uomConversions?: unknown[];
   warehouseIds?: string[];
+  stickerDesign?: unknown;
   qcGates?: unknown[];
   machines?: DesignBoardMachine[];
   inForm?: unknown[];
@@ -392,9 +393,27 @@ type DesignBoardNodeData = {
   outFormActive?: boolean;
 };
 type DesignBoardDocument = {
-  nodes?: Array<{ id?: string; data?: DesignBoardNodeData }>;
+  nodes?: Array<{ id?: string; type?: string; data?: DesignBoardNodeData }>;
   edges?: unknown[];
 };
+
+const ARTBOARD_START_ID = 'artboard_start';
+const ARTBOARD_END_ID_PREFIX = 'artboard_end_';
+
+function isArtboardStartNode(node: { id?: string; type?: string }) {
+  return node.type === 'start' || node.id === ARTBOARD_START_ID;
+}
+
+function isArtboardEndNode(node: { id?: string; type?: string }) {
+  return (
+    node.type === 'end' ||
+    Boolean(node.id && node.id.startsWith(ARTBOARD_END_ID_PREFIX))
+  );
+}
+
+function isArtboardFlowNode(node: { id?: string; type?: string }) {
+  return isArtboardStartNode(node) || isArtboardEndNode(node);
+}
 
 export type OperatorMachinePayload = {
   machine: {
@@ -413,17 +432,38 @@ export type OperatorMachinePayload = {
     qcGates: unknown[];
   };
   productGroupId: string;
+  factoryId: string;
   inFormActive: boolean;
   outFormActive: boolean;
   inForm: unknown[];
   outForm: unknown[];
 };
 
+async function assertFactoryProductGroup(
+  client: PoolClient,
+  factoryId: string,
+  productGroupId: string,
+) {
+  const factory = await one(client, 'SELECT id FROM core.factories WHERE id = $1', [factoryId]);
+  if (!factory) throw new AppError(404, 'NOT_FOUND', 'Factory was not found');
+  const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
+  if (!group) throw new AppError(404, 'NOT_FOUND', 'Product family was not found');
+  const assigned = await one(
+    client,
+    'SELECT 1 FROM core.factory_product_groups WHERE factory_id = $1 AND product_group_id = $2',
+    [factoryId, productGroupId],
+  );
+  if (!assigned) {
+    throw new AppError(422, 'VALIDATION_FAILED', 'Product family is not assigned to this factory');
+  }
+}
+
 function machineCodeKey(code: string) {
   return code.trim().toLowerCase();
 }
 
 function operatorPayloadFromNode(
+  factoryId: string,
   productGroupId: string,
   node: { id?: string; data?: DesignBoardNodeData },
   machine: DesignBoardMachine,
@@ -448,6 +488,7 @@ function operatorPayloadFromNode(
       qcGates: Array.isArray(data.qcGates) ? data.qcGates : [],
     },
     productGroupId,
+    factoryId,
     inFormActive: data.inFormActive !== false,
     outFormActive: data.outFormActive !== false,
     inForm: Array.isArray(data.inForm) ? data.inForm : [],
@@ -455,82 +496,312 @@ function operatorPayloadFromNode(
   };
 }
 
+function workstationConfigFromNode(node: {
+  id?: string;
+  data?: DesignBoardNodeData;
+}): Record<string, unknown> | null {
+  const data = node.data ?? {};
+  const code = String(data.code ?? node.id ?? '').trim();
+  if (!code) return null;
+  return {
+    code,
+    name: String(data.name ?? code),
+    description: String(data.description ?? ''),
+    uom: String(data.uom ?? ''),
+    uomConversions: Array.isArray(data.uomConversions) ? data.uomConversions : [],
+    warehouseIds: Array.isArray(data.warehouseIds) ? data.warehouseIds.map(String) : [],
+    stickerDesign: data.stickerDesign ?? null,
+    qcGates: Array.isArray(data.qcGates) ? data.qcGates : [],
+    machines: Array.isArray(data.machines) ? data.machines : [],
+    inForm: Array.isArray(data.inForm) ? data.inForm : [],
+    outForm: Array.isArray(data.outForm) ? data.outForm : [],
+    inFormActive: data.inFormActive !== false,
+    outFormActive: data.outFormActive !== false,
+  };
+}
+
+async function upsertFactoryWorkstationRow(
+  client: PoolClient,
+  factoryId: string,
+  config: Record<string, unknown>,
+  actorId: string,
+) {
+  const code = String(config.code ?? '').trim();
+  if (!code) return;
+  const name = String(config.name ?? code);
+  await client.query(
+    `INSERT INTO studio.factory_workstations (factory_id, code, name, config, updated_by, updated_at)
+     VALUES ($1, $2, $3, $4::jsonb, $5, now())
+     ON CONFLICT (factory_id, code) DO UPDATE
+       SET name = EXCLUDED.name,
+           config = EXCLUDED.config,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()`,
+    [factoryId, code, name, JSON.stringify({ ...config, code, name }), actorId],
+  );
+}
+
+async function syncFactoryWorkstationsFromBoard(
+  client: PoolClient,
+  factoryId: string,
+  document: DesignBoardDocument,
+  actorId: string,
+) {
+  for (const node of document.nodes ?? []) {
+    if (isArtboardFlowNode(node)) continue;
+    const config = workstationConfigFromNode(node);
+    if (!config) continue;
+    await upsertFactoryWorkstationRow(client, factoryId, config, actorId);
+  }
+}
+
+async function patchFactoryBoardsWithWorkstation(
+  client: PoolClient,
+  factoryId: string,
+  config: Record<string, unknown>,
+  actorId: string,
+) {
+  const code = String(config.code ?? '').trim();
+  if (!code) return;
+  const boards = await many<{ product_group_id: string; document: DesignBoardDocument }>(
+    client,
+    `SELECT product_group_id, document
+     FROM studio.design_boards
+     WHERE factory_id = $1`,
+    [factoryId],
+  );
+  for (const board of boards) {
+    let changed = false;
+    const nodes = (board.document?.nodes ?? []).map((node) => {
+      if (isArtboardFlowNode(node)) return node;
+      const nodeCode = String(node.data?.code ?? node.id ?? '').trim();
+      if (nodeCode !== code) return node;
+      changed = true;
+      return {
+        ...node,
+        data: {
+          ...(node.data ?? {}),
+          ...config,
+          code,
+          name: String(config.name ?? code),
+        },
+      };
+    });
+    if (!changed) continue;
+    const nextDocument = { ...board.document, nodes };
+    await client.query(
+      `UPDATE studio.design_boards
+       SET document = $3::jsonb, updated_by = $4, updated_at = now()
+       WHERE factory_id = $1 AND product_group_id = $2`,
+      [factoryId, board.product_group_id, JSON.stringify(nextDocument), actorId],
+    );
+    await replaceMachineBindings(client, factoryId, board.product_group_id, nextDocument);
+  }
+}
+
+async function mergeFactoryWorkstationsIntoDocument(
+  client: PoolClient,
+  factoryId: string,
+  document: DesignBoardDocument,
+): Promise<DesignBoardDocument> {
+  const rows = await many<{ code: string; config: Record<string, unknown> }>(
+    client,
+    `SELECT code, config FROM studio.factory_workstations WHERE factory_id = $1`,
+    [factoryId],
+  );
+  if (!rows.length) return document;
+  const byCode = new Map(rows.map((row) => [row.code, row.config]));
+  return {
+    ...document,
+    nodes: (document.nodes ?? []).map((node) => {
+      if (isArtboardFlowNode(node)) return node;
+      const code = String(node.data?.code ?? node.id ?? '').trim();
+      const config = byCode.get(code);
+      if (!config) return node;
+      return {
+        ...node,
+        data: {
+          ...(node.data ?? {}),
+          ...config,
+          code,
+          name: String(config.name ?? node.data?.name ?? code),
+        },
+      };
+    }),
+  };
+}
+
+export async function listFactoryWorkstations(actor: Actor, factoryId: string) {
+  assertPermission(actor, 'factories.view');
+  const exists = await pool.query('SELECT id FROM core.factories WHERE id = $1', [factoryId]);
+  if (!exists.rowCount) throw new AppError(404, 'NOT_FOUND', 'Factory was not found');
+  const rows = await pool.query<{
+    code: string;
+    name: string;
+    config: Record<string, unknown>;
+    updated_at: string;
+  }>(
+    `SELECT code, name, config, updated_at
+     FROM studio.factory_workstations
+     WHERE factory_id = $1
+     ORDER BY code ASC`,
+    [factoryId],
+  );
+  const items = rows.rows.map((row) => ({
+    code: row.code,
+    name: row.name,
+    config: { ...row.config, code: row.code, name: row.name },
+    updatedAt: row.updated_at,
+  }));
+  return listResponse(items, { limit: 500, offset: 0, total: items.length, sort: 'code.asc' });
+}
+
+export async function upsertFactoryWorkstation(
+  actor: Actor,
+  factoryId: string,
+  codeParam: string,
+  input: unknown,
+) {
+  assertPermission(actor, 'studio.edit');
+  if (!input || typeof input !== 'object') {
+    throw new AppError(422, 'VALIDATION_FAILED', 'Workstation config is required');
+  }
+  const code = String(codeParam || '').trim();
+  if (!code) throw new AppError(422, 'VALIDATION_FAILED', 'Workstation code is required');
+  const body = input as Record<string, unknown>;
+  const config = {
+    ...body,
+    code,
+    name: String(body.name ?? code).trim() || code,
+    description: String(body.description ?? ''),
+    uom: String(body.uom ?? ''),
+    uomConversions: Array.isArray(body.uomConversions) ? body.uomConversions : [],
+    warehouseIds: Array.isArray(body.warehouseIds) ? body.warehouseIds.map(String) : [],
+    stickerDesign: body.stickerDesign ?? null,
+    qcGates: Array.isArray(body.qcGates) ? body.qcGates : [],
+    machines: Array.isArray(body.machines) ? body.machines : [],
+    inForm: Array.isArray(body.inForm) ? body.inForm : [],
+    outForm: Array.isArray(body.outForm) ? body.outForm : [],
+    inFormActive: body.inFormActive !== false,
+    outFormActive: body.outFormActive !== false,
+  };
+  return withTx(async (client) => {
+    const factory = await one(client, 'SELECT id FROM core.factories WHERE id = $1', [factoryId]);
+    if (!factory) throw new AppError(404, 'NOT_FOUND', 'Factory was not found');
+    await upsertFactoryWorkstationRow(client, factoryId, config, actor.id);
+    await patchFactoryBoardsWithWorkstation(client, factoryId, config, actor.id);
+    return { factoryId, code, config };
+  });
+}
+
 async function replaceMachineBindings(
   client: PoolClient,
+  factoryId: string,
   productGroupId: string,
   document: DesignBoardDocument,
 ) {
-  await client.query('DELETE FROM studio.machine_bindings WHERE product_group_id = $1', [productGroupId]);
+  await client.query(
+    'DELETE FROM studio.machine_bindings WHERE factory_id = $1 AND product_group_id = $2',
+    [factoryId, productGroupId],
+  );
   for (const node of document.nodes ?? []) {
+    if (isArtboardFlowNode(node)) continue;
     for (const machine of node.data?.machines ?? []) {
-      const payload = operatorPayloadFromNode(productGroupId, node, machine);
+      const payload = operatorPayloadFromNode(factoryId, productGroupId, node, machine);
       if (!payload) continue;
       await client.query(
-        `INSERT INTO studio.machine_bindings (machine_code_key, machine_code, product_group_id, payload, updated_at)
-         VALUES ($1, $2, $3, $4::jsonb, now())
+        `INSERT INTO studio.machine_bindings (machine_code_key, machine_code, factory_id, product_group_id, payload, updated_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, now())
          ON CONFLICT (machine_code_key) DO UPDATE
            SET machine_code = EXCLUDED.machine_code,
+               factory_id = EXCLUDED.factory_id,
                product_group_id = EXCLUDED.product_group_id,
                payload = EXCLUDED.payload,
                updated_at = now()`,
-        [machineCodeKey(payload.machine.code), payload.machine.code, productGroupId, JSON.stringify(payload)],
+        [
+          machineCodeKey(payload.machine.code),
+          payload.machine.code,
+          factoryId,
+          productGroupId,
+          JSON.stringify(payload),
+        ],
       );
     }
   }
 }
 
-export async function getDesignBoard(actor: Actor, productGroupId: string) {
+export async function getDesignBoard(actor: Actor, factoryId: string, productGroupId: string) {
   assertPermission(actor, 'factories.view');
   return withTx(async (client) => {
-    const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
-    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product group was not found');
+    await assertFactoryProductGroup(client, factoryId, productGroupId);
     const row = await one<{ document: DesignBoardDocument; updated_at: string }>(
       client,
-      'SELECT document, updated_at FROM studio.design_boards WHERE product_group_id = $1',
-      [productGroupId],
+      'SELECT document, updated_at FROM studio.design_boards WHERE factory_id = $1 AND product_group_id = $2',
+      [factoryId, productGroupId],
+    );
+    const document = await mergeFactoryWorkstationsIntoDocument(
+      client,
+      factoryId,
+      row?.document ?? { nodes: [], edges: [] },
     );
     return {
+      factoryId,
       productGroupId,
-      document: row?.document ?? { nodes: [], edges: [] },
+      document,
       updatedAt: row?.updated_at ?? null,
     };
   });
 }
 
-export async function putDesignBoard(actor: Actor, productGroupId: string, document: unknown) {
+export async function putDesignBoard(
+  actor: Actor,
+  factoryId: string,
+  productGroupId: string,
+  document: unknown,
+) {
   assertPermission(actor, 'studio.edit');
   if (!document || typeof document !== 'object') {
     throw new AppError(422, 'VALIDATION_FAILED', 'Design board document is required');
   }
   const board = document as DesignBoardDocument;
   return withTx(async (client) => {
-    const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
-    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product group was not found');
+    await assertFactoryProductGroup(client, factoryId, productGroupId);
+    await syncFactoryWorkstationsFromBoard(client, factoryId, board, actor.id);
+    // Keep sibling family boards in sync with factory workstation attributes.
+    for (const node of board.nodes ?? []) {
+      if (isArtboardFlowNode(node)) continue;
+      const config = workstationConfigFromNode(node);
+      if (!config) continue;
+      await patchFactoryBoardsWithWorkstation(client, factoryId, config, actor.id);
+    }
     await client.query(
-      `INSERT INTO studio.design_boards (product_group_id, document, updated_by, updated_at)
-       VALUES ($1, $2::jsonb, $3, now())
-       ON CONFLICT (product_group_id) DO UPDATE
+      `INSERT INTO studio.design_boards (factory_id, product_group_id, document, updated_by, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4, now())
+       ON CONFLICT (factory_id, product_group_id) DO UPDATE
          SET document = EXCLUDED.document,
              updated_by = EXCLUDED.updated_by,
              updated_at = now()`,
-      [productGroupId, JSON.stringify(board), actor.id],
+      [factoryId, productGroupId, JSON.stringify(board), actor.id],
     );
-    await replaceMachineBindings(client, productGroupId, board);
-    return { productGroupId, ok: true };
+    await replaceMachineBindings(client, factoryId, productGroupId, board);
+    return { factoryId, productGroupId, ok: true };
   });
 }
 
 export async function upsertOperatorMachineBinding(
   actor: Actor,
   input: {
+    factoryId: string;
     productGroupId: string;
     machine: DesignBoardMachine;
     workstation: DesignBoardNodeData & { code: string; name: string };
   },
 ) {
   assertPermission(actor, 'studio.edit');
+  const factoryId = input.factoryId.trim();
   const productGroupId = input.productGroupId.trim();
   const payload = operatorPayloadFromNode(
+    factoryId,
     productGroupId,
     { id: input.workstation.code, data: { ...input.workstation, machines: [input.machine] } },
     input.machine,
@@ -538,17 +809,23 @@ export async function upsertOperatorMachineBinding(
   if (!payload) throw new AppError(422, 'VALIDATION_FAILED', 'Machine code is required');
 
   return withTx(async (client) => {
-    const group = await one(client, 'SELECT id FROM core.product_groups WHERE id = $1', [productGroupId]);
-    if (!group) throw new AppError(404, 'NOT_FOUND', 'Product group was not found');
+    await assertFactoryProductGroup(client, factoryId, productGroupId);
     await client.query(
-      `INSERT INTO studio.machine_bindings (machine_code_key, machine_code, product_group_id, payload, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, now())
+      `INSERT INTO studio.machine_bindings (machine_code_key, machine_code, factory_id, product_group_id, payload, updated_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, now())
        ON CONFLICT (machine_code_key) DO UPDATE
          SET machine_code = EXCLUDED.machine_code,
+             factory_id = EXCLUDED.factory_id,
              product_group_id = EXCLUDED.product_group_id,
              payload = EXCLUDED.payload,
              updated_at = now()`,
-      [machineCodeKey(payload.machine.code), payload.machine.code, productGroupId, JSON.stringify(payload)],
+      [
+        machineCodeKey(payload.machine.code),
+        payload.machine.code,
+        factoryId,
+        productGroupId,
+        JSON.stringify(payload),
+      ],
     );
     return payload;
   });
@@ -570,9 +847,9 @@ export async function resolveOperatorMachine(actor: Actor, machineCode: string) 
   if (bound?.payload) return bound.payload;
 
   const boards = await withTx(async (client) =>
-    many<{ product_group_id: string; document: DesignBoardDocument }>(
+    many<{ factory_id: string; product_group_id: string; document: DesignBoardDocument }>(
       client,
-      `SELECT product_group_id, document FROM studio.design_boards ORDER BY updated_at DESC`,
+      `SELECT factory_id, product_group_id, document FROM studio.design_boards ORDER BY updated_at DESC`,
     ),
   );
 
@@ -582,7 +859,12 @@ export async function resolveOperatorMachine(actor: Actor, machineCode: string) 
         (item) => machineCodeKey(String(item.code ?? '')) === key,
       );
       if (!machine) continue;
-      const payload = operatorPayloadFromNode(board.product_group_id, node, machine);
+      const payload = operatorPayloadFromNode(
+        board.factory_id,
+        board.product_group_id,
+        node,
+        machine,
+      );
       if (payload) return payload;
     }
   }

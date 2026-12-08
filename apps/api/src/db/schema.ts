@@ -67,6 +67,8 @@ export const products = core.table('products', {
   id: uuid('id').primaryKey(),
   code: text('code').notNull(),
   name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  kind: text('kind').notNull().default('FG'),
   uomCode: text('uom_code').notNull(),
   trackingMode: text('tracking_mode').notNull().default('batch'),
   status: text('status').notNull().default('active'),

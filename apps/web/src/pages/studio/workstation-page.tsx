@@ -10,6 +10,7 @@ import {
   studioPath,
   upsertWorkstationOnBoard,
   workstationPath,
+  type DesignBoardScope,
 } from './design-board.js';
 import {
   WorkstationWorkspace,
@@ -21,7 +22,7 @@ import {
 } from './workstation-workspace.js';
 
 type Factory = { id: string; code: string; name: string };
-type ProductGroup = { id: string; code: string; name: string };
+type ProductFamily = { id: string; code: string; name: string };
 
 const crumbLinkClass =
   'truncate text-[var(--color-muted)] transition-colors hover:text-[var(--color-brand)]';
@@ -37,18 +38,18 @@ function CrumbSep() {
 export function WorkstationPage() {
   const {
     factoryId: rawFactoryKey = '',
-    groupId: rawGroupKey = '',
+    familyId: rawFamilyKey = '',
     code: rawCode = '',
     section: sectionSlug,
   } = useParams<{
     factoryId: string;
-    groupId: string;
+    familyId: string;
     code: string;
     section?: string;
   }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const factoryKey = decodeURIComponent(rawFactoryKey);
-  const groupKey = decodeURIComponent(rawGroupKey);
+  const familyKey = decodeURIComponent(rawFamilyKey);
   const code = decodeURIComponent(rawCode);
   const navigate = useNavigate();
   const section = workstationSectionFromSlug(sectionSlug);
@@ -59,64 +60,70 @@ export function WorkstationPage() {
     enabled: Boolean(factoryKey),
     queryFn: () => api<{ items: Factory[] }>('/v1/factories'),
   });
-  const productGroups = useQuery({
-    queryKey: ['product-groups'],
-    enabled: Boolean(groupKey),
-    queryFn: () => api<{ items: ProductGroup[] }>('/v1/product-groups'),
+  const factory = matchByIdOrCode(factories.data?.items, factoryKey);
+  const factoryId = factory?.id ?? '';
+  const factoryCode = factory?.code ?? factoryKey;
+
+  const assignedFamilies = useQuery({
+    queryKey: ['factory-product-groups', factoryId],
+    enabled: Boolean(factoryId),
+    queryFn: () =>
+      api<{ items: ProductFamily[] }>(`/v1/factories/${encodeURIComponent(factoryId)}/product-groups`),
   });
 
-  const factory = matchByIdOrCode(factories.data?.items, factoryKey);
-  const productGroup = matchByIdOrCode(productGroups.data?.items, groupKey);
-  const factoryCode = factory?.code ?? factoryKey;
-  const groupCode = productGroup?.code ?? groupKey;
-  const boardGroupId = productGroup?.id ?? null;
-  const studio = studioPath(factoryCode, groupCode);
+  const productFamily = matchByIdOrCode(assignedFamilies.data?.items, familyKey);
+  const familyCode = productFamily?.code ?? familyKey;
+  const boardScope: DesignBoardScope | null =
+    factoryId && productFamily?.id
+      ? { factoryId, productGroupId: productFamily.id }
+      : null;
+  const studio = studioPath(factoryCode, familyCode);
 
   const [workstation, setWorkstation] = useState<WorkstationConfig | null>(null);
 
   const resolved = useMemo(() => {
-    if (!code || !boardGroupId) return null;
+    if (!code || !boardScope) return null;
     if (workstation?.code === code) return workstation;
-    return getWorkstationFromBoard(code, boardGroupId);
-  }, [boardGroupId, code, workstation]);
+    return getWorkstationFromBoard(code, boardScope);
+  }, [boardScope, code, workstation]);
 
-  const loading = factories.isLoading || productGroups.isLoading;
+  const loading = factories.isLoading || assignedFamilies.isLoading;
   const missingRef =
-    !loading && ((factoryKey && !factory) || (groupKey && !productGroup));
+    !loading && ((factoryKey && !factory) || (factoryId && familyKey && !productFamily));
 
-  if (!factoryKey || !groupKey) return <Navigate to="/masters" replace />;
+  if (!factoryKey || !familyKey) return <Navigate to="/masters" replace />;
   if (missingRef) return <Navigate to="/masters" replace />;
 
   if (
     factory &&
-    productGroup &&
-    (looksLikeUuid(factoryKey) || looksLikeUuid(groupKey)) &&
-    (factoryKey !== factory.code || groupKey !== productGroup.code)
+    productFamily &&
+    (looksLikeUuid(factoryKey) || looksLikeUuid(familyKey)) &&
+    (factoryKey !== factory.code || familyKey !== productFamily.code)
   ) {
     const target = sectionSlug
-      ? workstationPath(factory.code, productGroup.code, code, sectionSlug)
-      : workstationPath(factory.code, productGroup.code, code, 'details');
+      ? workstationPath(factory.code, productFamily.code, code, sectionSlug)
+      : workstationPath(factory.code, productFamily.code, code, 'details');
     const query = searchParams.toString();
     return <Navigate to={query ? `${target}?${query}` : target} replace />;
   }
 
   if (!code) return <Navigate to={studio} replace />;
   if (section === null) {
-    return <Navigate to={workstationPath(factoryCode, groupCode, code, 'details')} replace />;
+    return <Navigate to={workstationPath(factoryCode, familyCode, code, 'details')} replace />;
   }
   if (!sectionSlug) {
-    return <Navigate to={workstationPath(factoryCode, groupCode, code, 'details')} replace />;
+    return <Navigate to={workstationPath(factoryCode, familyCode, code, 'details')} replace />;
   }
   if (sectionSlug === 'in-form' || sectionSlug === 'out-form') {
     const tab: FormBuilderTab = sectionSlug === 'out-form' ? 'out' : 'in';
     return (
       <Navigate
-        to={`${workstationPath(factoryCode, groupCode, code, WORKSTATION_SECTION_SLUG.forms)}?tab=${tab}`}
+        to={`${workstationPath(factoryCode, familyCode, code, WORKSTATION_SECTION_SLUG.forms)}?tab=${tab}`}
         replace
       />
     );
   }
-  if (loading || !boardGroupId) {
+  if (loading || !boardScope) {
     return (
       <div className="ibilz-page">
         <p className="text-sm text-[var(--color-muted)]">Loading workstation…</p>
@@ -133,13 +140,13 @@ export function WorkstationPage() {
       <button
         type="button"
         className={crumbLinkClass}
-        onClick={() => navigate(factorySectionPath(factoryCode, 'product-groups'))}
+        onClick={() => navigate(factorySectionPath(factoryCode, 'product-families'))}
       >
         {factory?.name || factoryCode}
       </button>
       <CrumbSep />
       <button type="button" className={crumbLinkClass} onClick={() => navigate(studio)}>
-        {productGroup?.name || groupCode}
+        {productFamily?.name || familyCode}
       </button>
       <CrumbSep />
       <span className="truncate text-[var(--color-ink)]">{resolved.name || resolved.code}</span>
@@ -150,25 +157,25 @@ export function WorkstationPage() {
     <WorkstationWorkspace
       open
       workstation={resolved}
-      productGroupId={boardGroupId}
+      boardScope={boardScope}
       section={section}
       formTab={formTab}
       breadcrumb={breadcrumb}
       onSectionChange={(next) => {
         if (next === 'forms') {
           navigate(
-            `${workstationPath(factoryCode, groupCode, code, WORKSTATION_SECTION_SLUG.forms)}?tab=${formTab}`,
+            `${workstationPath(factoryCode, familyCode, code, WORKSTATION_SECTION_SLUG.forms)}?tab=${formTab}`,
           );
           return;
         }
-        navigate(workstationPath(factoryCode, groupCode, code, WORKSTATION_SECTION_SLUG[next]));
+        navigate(workstationPath(factoryCode, familyCode, code, WORKSTATION_SECTION_SLUG[next]));
       }}
       onFormTabChange={(tab) => {
         setSearchParams(tab === 'in' ? { tab: 'in' } : { tab: 'out' }, { replace: true });
       }}
       onClose={() => navigate(studio)}
       onSave={(next) => {
-        upsertWorkstationOnBoard(next, boardGroupId);
+        upsertWorkstationOnBoard(next, boardScope);
         setWorkstation(next);
       }}
     />

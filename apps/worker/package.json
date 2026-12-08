@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx --env-file=../../.env ../api/src/worker.ts",
-    "start": "tsx ../api/src/worker.ts"
+    "dev": "node init && tsx --env-file=../../.env ../api/src/worker.ts",
+    "start": "node init && tsx ../api/src/worker.ts"
   },
   "dependencies": {
     "pg-boss": "^12.27.0"
