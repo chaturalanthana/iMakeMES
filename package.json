@@ -7,8 +7,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "node init.js && turbo run dev --parallel",
-    "build": "node init.js && turbo run build",
+    "dev": "node init && node init.js && turbo run dev --parallel",
+    "build": "node init && node init.js && turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "test:e2e": "turbo run test:e2e",

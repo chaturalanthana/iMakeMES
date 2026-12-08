@@ -23,14 +23,23 @@ import {
   createMachine,
   createMaterial,
   createProduct,
+  assignProductGroupToFactory,
+  assignProductsToGroup,
+  commitProductFamilyImport,
   createProductGroup,
   createShopfloor,
   createWorkstation,
   deleteLocation,
+  getProductGroup,
   listFactories,
+  listFactoryProductGroups,
   listLocations,
   listProductGroups,
+  listProducts,
   machineByCode,
+  previewProductFamilyImport,
+  removeProductFromGroup,
+  unassignProductGroupFromFactory,
   updateLocation,
 } from './services/masters.js';
 import { grantLease, postEventOnline, pushSync, resolveConflict, revokeLease } from './services/execution.js';
@@ -40,11 +49,13 @@ import {
   getTemplate,
   getVersion,
   listDrafts,
+  listFactoryWorkstations,
   listTemplates,
   listVersions,
   publishVersion,
   putDesignBoard,
   resolveOperatorMachine,
+  upsertFactoryWorkstation,
   upsertOperatorMachineBinding,
   reviewVersion,
   saveDraft,
@@ -53,6 +64,7 @@ import {
   submitDraft,
   updateDraft,
 } from './services/studio.js';
+import { createDataset, deleteDataset, listDatasets, updateDataset } from './services/datasets.js';
 import { bootstrap, completeAttachment, createAttachment, pull, saveChunk } from './services/sync.js';
 import { hashSecret, signIntegrationToken } from './services/auth.js';
 import { deliverOutbox, replayOutbox } from './services/webhooks.js';
@@ -119,6 +131,7 @@ export function createApp() {
   app.put('/v1/operator/machines/:code', asyncRoute(async (req, res) => {
     const body = z
       .object({
+        factoryId: z.string().uuid(),
         productGroupId: z.string().uuid(),
         machine: z.object({
           id: z.string().optional(),
@@ -146,6 +159,7 @@ export function createApp() {
     const code = decodeURIComponent(String(req.params.code));
     res.json(
       await upsertOperatorMachineBinding(await actor(req), {
+        factoryId: body.factoryId,
         productGroupId: body.productGroupId,
         machine: { ...body.machine, code: body.machine.code || code },
         workstation: {
@@ -156,16 +170,82 @@ export function createApp() {
       }),
     );
   }));
-  app.get('/v1/studio/product-groups/:id/design-board', asyncRoute(async (req, res) => {
-    res.json(await getDesignBoard(await actor(req), String(req.params.id)));
+  app.get('/v1/factories/:factoryId/workstations', asyncRoute(async (req, res) => {
+    res.json(await listFactoryWorkstations(await actor(req), String(req.params.factoryId)));
   }));
-  app.put('/v1/studio/product-groups/:id/design-board', asyncRoute(async (req, res) => {
-    res.json(await putDesignBoard(await actor(req), String(req.params.id), req.body?.document ?? req.body));
+  app.put('/v1/factories/:factoryId/workstations/:code', asyncRoute(async (req, res) => {
+    res.json(
+      await upsertFactoryWorkstation(
+        await actor(req),
+        String(req.params.factoryId),
+        decodeURIComponent(String(req.params.code)),
+        req.body?.config ?? req.body,
+      ),
+    );
+  }));
+  app.get('/v1/factories/:factoryId/product-groups/:groupId/design-board', asyncRoute(async (req, res) => {
+    res.json(
+      await getDesignBoard(await actor(req), String(req.params.factoryId), String(req.params.groupId)),
+    );
+  }));
+  app.put('/v1/factories/:factoryId/product-groups/:groupId/design-board', asyncRoute(async (req, res) => {
+    res.json(
+      await putDesignBoard(
+        await actor(req),
+        String(req.params.factoryId),
+        String(req.params.groupId),
+        req.body?.document ?? req.body,
+      ),
+    );
   }));
   app.post('/v1/materials', asyncRoute(async (req, res) => res.status(201).json(await createMaterial(await actor(req), req.body))));
+  app.get('/v1/products', asyncRoute(async (req, res) => {
+    const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    res.json(await listProducts(await actor(req), { kind, search }));
+  }));
   app.post('/v1/products', asyncRoute(async (req, res) => res.status(201).json(await createProduct(await actor(req), req.body))));
   app.get('/v1/product-groups', asyncRoute(async (req, res) => res.json(await listProductGroups(await actor(req)))));
   app.post('/v1/product-groups', asyncRoute(async (req, res) => res.status(201).json(await createProductGroup(await actor(req), req.body))));
+  app.get('/v1/product-groups/:id', asyncRoute(async (req, res) => {
+    res.json(await getProductGroup(await actor(req), String(req.params.id)));
+  }));
+  app.post('/v1/product-groups/:id/products', asyncRoute(async (req, res) => {
+    res.status(201).json(await assignProductsToGroup(await actor(req), String(req.params.id), req.body));
+  }));
+  app.delete('/v1/product-groups/:id/products/:productId', asyncRoute(async (req, res) => {
+    res.json(
+      await removeProductFromGroup(await actor(req), String(req.params.id), String(req.params.productId)),
+    );
+  }));
+  app.post('/v1/product-groups/:id/products/import', asyncRoute(async (req, res) => {
+    const body = z.object({ filename: z.string().min(1), csv: z.string().min(1) }).parse(req.body);
+    res.json(
+      await previewProductFamilyImport(await actor(req), String(req.params.id), body.filename, body.csv),
+    );
+  }));
+  app.post('/v1/product-groups/:id/products/import/:importId/commit', asyncRoute(async (req, res) => {
+    res.json(
+      await commitProductFamilyImport(await actor(req), String(req.params.id), String(req.params.importId)),
+    );
+  }));
+  app.get('/v1/factories/:factoryId/product-groups', asyncRoute(async (req, res) => {
+    res.json(await listFactoryProductGroups(await actor(req), String(req.params.factoryId)));
+  }));
+  app.post('/v1/factories/:factoryId/product-groups', asyncRoute(async (req, res) => {
+    res
+      .status(201)
+      .json(await assignProductGroupToFactory(await actor(req), String(req.params.factoryId), req.body));
+  }));
+  app.delete('/v1/factories/:factoryId/product-groups/:groupId', asyncRoute(async (req, res) => {
+    res.json(
+      await unassignProductGroupFromFactory(
+        await actor(req),
+        String(req.params.factoryId),
+        String(req.params.groupId),
+      ),
+    );
+  }));
   app.get('/v1/locations', asyncRoute(async (req, res) => {
     const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
     const factoryId = typeof req.query.factoryId === 'string' ? req.query.factoryId : undefined;
@@ -180,6 +260,15 @@ export function createApp() {
     res.json(await deleteLocation(await actor(req), String(req.params.id)));
   }));
   app.post('/v1/devices', asyncRoute(async (req, res) => res.status(201).json(await createDevice(await actor(req), req.body))));
+
+  app.get('/v1/datasets', asyncRoute(async (req, res) => res.json(await listDatasets(await actor(req)))));
+  app.post('/v1/datasets', asyncRoute(async (req, res) => res.status(201).json(await createDataset(await actor(req), req.body))));
+  app.put('/v1/datasets/:id', asyncRoute(async (req, res) => {
+    res.json(await updateDataset(await actor(req), String(req.params.id), req.body));
+  }));
+  app.delete('/v1/datasets/:id', asyncRoute(async (req, res) => {
+    res.json(await deleteDataset(await actor(req), String(req.params.id)));
+  }));
 
   app.post('/v1/studio/drafts', asyncRoute(async (req, res) => {
     const body = z.object({ productGroupId: z.string().uuid(), document: z.unknown() }).parse(req.body);

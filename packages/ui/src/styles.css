@@ -4596,6 +4596,11 @@ select:disabled {
   overflow: hidden;
 }
 
+.ibilz-master-workspace__main:has(.ibilz-machine-board) {
+  padding: 0;
+  overflow: hidden;
+}
+
 .ibilz-master-form:has(.ibilz-sticker) {
   max-width: none;
   flex: 1;

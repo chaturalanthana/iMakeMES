@@ -7,9 +7,9 @@ dist
 coverage
 playwright-report
 test-results
-.env
 *.tsbuildinfo
 mobile/.gradle
 mobile/**/build
 mobile/local.properties
 .DS_Store
+config.bat

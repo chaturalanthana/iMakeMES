@@ -282,7 +282,7 @@ const columns: Column<LedgerEvent>[] = [
     className: 'font-mono text-xs',
     defaultHidden: true,
   }),
-  col('productGroupId', 'Product group ID', (row) => text(row.productGroupId), {
+  col('productGroupId', 'Product family ID', (row) => text(row.productGroupId), {
     className: 'font-mono text-xs',
     defaultHidden: true,
   }),

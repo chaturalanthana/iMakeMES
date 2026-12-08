@@ -29,7 +29,7 @@ export function OverridesPanel({
   if (products.length === 0) {
     return (
       <div className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface)] p-6 text-sm text-[var(--color-muted)]">
-        This product group has no member products. Add products to the group before defining quantity or tolerance overrides.
+        This product family has no member products. Add products to the family before defining quantity or tolerance overrides.
       </div>
     );
   }
